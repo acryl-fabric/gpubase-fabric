@@ -123,7 +123,8 @@ def collect_row(paths, dev, netdev, interval, tag=""):
         if m:
             gb = val * 1024 * 1024 / 1e9 / interval if unit.upper().startswith("MI") \
                  else val / 1e9 / interval
-            iio[(die, int(m.group(1)), m.group(2), int(m.group(3)))] = gb
+            key = (die, int(m.group(1)), m.group(2))       # (die,stack,dir), 포트 합산
+            iio[key] = iio.get(key, 0.0) + gb
         elif re.search(r"uncore_imc_\d+/cas_count_read", ev):
             imc_r += val * 1024 * 1024 if unit.upper().startswith("MI") else val * IMC_BYTES_PER_CAS
         elif re.search(r"uncore_imc_\d+/cas_count_write", ev):
@@ -133,12 +134,12 @@ def collect_row(paths, dev, netdev, interval, tag=""):
     # PCIe iio: die-collision 회피 — (die,stack,port) 로 조회, 폴백 순서대로
     for p in paths:
         for d, dev_ev in (("in", "bw_in"), ("out", "bw_out")):
-            gb = iio.get((p.get("die"), p["stack"], dev_ev, p["port"]))
+            gb = iio.get((p.get("die"), p["stack"], dev_ev))
             if gb is None:
-                gb = iio.get((None, p["stack"], dev_ev, p["port"]))
-            if gb is None:  # 최후: die 무시(충돌 가능)
-                for (dd, ss, dr, pt), v in iio.items():
-                    if ss == p["stack"] and dr == dev_ev and pt == p["port"]:
+                gb = iio.get((None, p["stack"], dev_ev))
+            if gb is None:
+                for (dd, ss, dr), v in iio.items():
+                    if ss == p["stack"] and dr == dev_ev:
                         gb = v; break
             row[f"pcie.{p['label']}.{p['bdf']}.{d}"] = round(gb or 0.0, 3)
     row["mem.read"] = round(imc_r / 1e9 / interval, 3)

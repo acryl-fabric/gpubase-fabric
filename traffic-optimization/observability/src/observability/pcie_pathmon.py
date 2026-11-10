@@ -75,16 +75,23 @@ def _iio_stack_map():
                 m[bus] = (n, die)
     return m
 
+def _gts(s):
+    m = re.search(r"([\d.]+)\s*GT/s", s or "")
+    return float(m.group(1)) if m else None
+
 def _link_cap_gbps(bdf):
-    """max_link_speed/width → 단방향 이론 천장(GB/s). root 불필요.
-    idle 다운트레인(GPU가 놀 때 Gen1로 내려감)을 피하려 current 가 아닌 max 를 쓴다.
-    (*2 RTX PRO 4000: idle current=2.5GT/s(Gen1)지만 max=32GT/s(Gen5)) max 없으면 current 폴백."""
-    sp = _read(f"{SYS_PCI}/{bdf}/max_link_speed") or _read(f"{SYS_PCI}/{bdf}/current_link_speed") or ""
+    """단방향 이론 천장(GB/s). root 불필요.
+    - idle 다운트레인 회피: current 가 아닌 max_link_speed.
+    - 슬롯 천장 반영: 카드가 Gen5라도 루트포트(슬롯)가 Gen4면 Gen4가 상한.
+      (*2 RTX PRO 4000: 카드 32GT/s(Gen5) but 루트포트 16GT/s(Gen4) → Gen4×16=31.5)"""
+    dev_sp = _read(f"{SYS_PCI}/{bdf}/max_link_speed") or _read(f"{SYS_PCI}/{bdf}/current_link_speed")
     w = _read(f"{SYS_PCI}/{bdf}/max_link_width") or _read(f"{SYS_PCI}/{bdf}/current_link_width") or "0"
-    mgts = re.search(r"([\d.]+)\s*GT/s", sp)
-    if not mgts:
+    rp = _rootport_of(bdf)
+    rp_sp = _read(f"{SYS_PCI}/{rp}/max_link_speed") if rp else None
+    speeds = [g for g in (_gts(dev_sp), _gts(rp_sp)) if g]
+    if not speeds:
         return None
-    gts = float(mgts.group(1))
+    gts = min(speeds)          # 카드 vs 슬롯 중 낮은 쪽
     width = int(w)
     # per-lane 유효 바이트/s: Gen1/2 = 8b/10b (×0.8/10), Gen3+ = 128b/130b (×~0.985/8)
     if gts <= 5.0:      # Gen1(2.5) / Gen2(5)
@@ -130,13 +137,12 @@ def _free_running_events(stack):
     return found
 
 def _perf_events(paths):
+    """스택의 존재하는 전 포트를 이벤트로. (루트포트 장치번호≠free-running 포트인덱스라
+    특정 포트만 읽으면 빗나감 → 스택 단위 합산이 옳다. 같은 스택 다장치는 분리 불가 = 물리 공유.)"""
     ev = []
-    for p in paths:
-        avail = _free_running_events(p["stack"])
-        for direction in ("bw_in", "bw_out"):
-            if avail and (direction, p["port"]) not in avail:
-                continue  # 존재하지 않는 이벤트 제외 (bw_out 부재 / mgmt NIC port28 등)
-            ev.append(f"uncore_iio_free_running_{p['stack']}/{direction}_port{p['port']}/")
+    for st in sorted({p["stack"] for p in paths}):
+        for direction, port in sorted(_free_running_events(st)):
+            ev.append(f"uncore_iio_free_running_{st}/{direction}_port{port}/")
     return ev
 
 def _parse_perf_csv(out):
@@ -159,14 +165,14 @@ def _parse_perf_csv(out):
         yield die, val, f[idx + 1].strip(), f[idx + 2].strip()
 
 def sample_get(sample, p):
-    """die-aware 조회 + 견고한 폴백((die,stack,port)→(None,stack,port)→die무시)."""
+    """(die,stack) 단위 조회 + 폴백((die,stack)→(None,stack)→die무시)."""
     if not sample:
         return {"in": 0.0, "out": 0.0}
-    for key in ((p.get("die"), p["stack"], p["port"]), (None, p["stack"], p["port"])):
+    for key in ((p.get("die"), p["stack"]), (None, p["stack"])):
         if key in sample:
             return sample[key]
-    for (d, s, pt), v in sample.items():            # 최후: die 무시(충돌 가능)
-        if s == p["stack"] and pt == p["port"]:
+    for (d, s), v in sample.items():
+        if s == p["stack"]:
             return v
     return {"in": 0.0, "out": 0.0}
 
@@ -198,9 +204,9 @@ def sample_once(paths, interval=1.0):
         # perf 가 scale 적용 후 MiB 단위로 주는 게 일반적 → GB/s 로 환산
         gb = val * (1024*1024) / 1e9 / interval if unit.upper().startswith("MI") \
              else val / 1e9 / interval
-        n, direction, port = int(m.group(1)), m.group(2), int(m.group(3))
-        d = res.setdefault((die, n, port), {"in": 0.0, "out": 0.0})
-        d["in" if direction == "bw_in" else "out"] = gb
+        n, direction = int(m.group(1)), m.group(2)
+        d = res.setdefault((die, n), {"in": 0.0, "out": 0.0})   # (die,stack) 단위로 포트 합산
+        d["in" if direction == "bw_in" else "out"] += gb
     return res
 
 def _fmt_table(paths, sample):

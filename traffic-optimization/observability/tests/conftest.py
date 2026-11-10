@@ -1,0 +1,116 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""가짜 sysfs 트리와 고정 시간대. CI 러너에는 GPU·RDMA NIC·uncore PMU 가 없다."""
+import os
+import time
+
+import pytest
+
+from observability import lib_spine, pcie_pathmon
+
+
+class FakeSysfs:
+    """tmp_path 아래에 /sys 의 필요한 부분만 만든다.
+
+    - <root>/devices/pci0000:BB/<root port>/<endpoint>   (실제 장치 계층)
+    - <root>/bus/pci/devices/<bdf> → 위 디렉터리로 가는 심볼릭 링크
+    - <root>/devices/uncore_iio_N/dieM, uncore_iio_free_running_N/events/...
+    - <root>/class/infiniband/<dev>/ports/<port>/hw_counters/...
+    """
+
+    def __init__(self, root):
+        self.root = root
+        self.pci = root / "bus" / "pci" / "devices"
+        self.devices = root / "devices"
+        self.ib = root / "class" / "infiniband"
+        for d in (self.pci, self.devices, self.ib):
+            d.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _write(d, **attrs):
+        for k, v in attrs.items():
+            (d / k).write_text(f"{v}\n")
+
+    def root_port(self, bdf, max_speed="16.0 GT/s PCIe", max_width=16):
+        d = self.devices / f"pci0000:{bdf.split(':')[1]}" / bdf
+        d.mkdir(parents=True, exist_ok=True)
+        self._write(d, **{"class": "0x060400", "max_link_speed": max_speed,
+                          "max_link_width": max_width})
+        link = self.pci / bdf
+        if not link.exists():
+            link.symlink_to(d)
+        return d
+
+    def endpoint(self, bdf, root_port, cls="0x030200", max_speed="16.0 GT/s PCIe",
+                 max_width=16, cur_speed="2.5 GT/s PCIe", cur_width=16, numa=0,
+                 slot_speed="16.0 GT/s PCIe"):
+        rp = self.root_port(root_port, max_speed=slot_speed)
+        d = rp / bdf
+        d.mkdir()
+        self._write(d, **{"class": cls, "max_link_speed": max_speed, "max_link_width": max_width,
+                          "current_link_speed": cur_speed, "current_link_width": cur_width,
+                          "numa_node": numa})
+        (self.pci / bdf).symlink_to(d)
+        return d
+
+    def iio_stack(self, n, die, root_bus, ports=(0, 1, 2, 3), directions=("bw_in",)):
+        """uncore_iio_<n>/die<die> = 0000:<root_bus>, free-running 이벤트 파일 생성."""
+        d = self.devices / f"uncore_iio_{n}"
+        d.mkdir(exist_ok=True)
+        (d / f"die{die}").write_text(f"0000:{root_bus}\n")
+        ev = self.devices / f"uncore_iio_free_running_{n}" / "events"
+        ev.mkdir(parents=True, exist_ok=True)
+        for direction in directions:
+            for p in ports:
+                (ev / f"{direction}_port{p}").write_text(f"event=0xff,umask=0x{0x20 + p:x}\n")
+                (ev / f"{direction}_port{p}.scale").write_text("3.814697266e-06\n")
+                (ev / f"{direction}_port{p}.unit").write_text("MiB\n")
+
+    def uncore(self, name):
+        (self.devices / name).mkdir(exist_ok=True)
+
+    def rdma(self, dev, counters, port=1):
+        d = self.ib / dev / "ports" / str(port) / "hw_counters"
+        d.mkdir(parents=True, exist_ok=True)
+        for k, v in counters.items():
+            (d / k).write_text(f"{v}\n")
+        return d
+
+
+@pytest.fixture
+def sysfs(tmp_path, monkeypatch):
+    fs = FakeSysfs(tmp_path / "sys")
+    monkeypatch.setattr(pcie_pathmon, "SYS_PCI", str(fs.pci))
+    monkeypatch.setattr(pcie_pathmon, "SYS_UNC", str(fs.devices))
+    monkeypatch.setattr(lib_spine, "SYS_IB", str(fs.ib))
+    monkeypatch.setattr(pcie_pathmon, "_lspci_name", lambda bdf: f"Device {bdf}")
+    return fs
+
+
+@pytest.fixture
+def utc():
+    """타임스탬프는 로컬 시간대 기준이라 테스트는 UTC 로 고정한다."""
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    yield
+    if old is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = old
+    time.tzset()
+
+
+def perf_lines(*rows):
+    """perf stat -x, --per-socket 출력 줄 (S<die>,<ncpus>,<val>,<unit>,<event>,...)."""
+    return "\n".join(f"S{die},32,{val},{unit},{ev},1000000,100.00,," for die, val, unit, ev in rows) + "\n"
+
+
+@pytest.fixture
+def perf_out():
+    return perf_lines

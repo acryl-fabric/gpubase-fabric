@@ -28,18 +28,11 @@ merge_timeseries — 이종 수집 CSV를 공통 벽시계 버킷으로 병합(2
 """
 import argparse, csv, statistics, sys, time
 
-FMT = "%Y-%m-%dT%H:%M:%S"
-
-def _to_epoch(ts):
-    """ms 해상도 ISO(...:SS.mmm) 또는 초 해상도 ISO 모두 파싱 → epoch float."""
-    if "." in ts:
-        base, frac = ts.split(".", 1)
-        return time.mktime(time.strptime(base, FMT)) + float("0." + frac)
-    return time.mktime(time.strptime(ts, FMT))
+from .timestamps import FMT, to_epoch
 
 def bucket_key(ts, bucket):
     """소수초 버킷 지원(0.01/0.1/0.5/1 ...). epoch 로 floor 후 ms-ISO 키로 환원."""
-    e = _to_epoch(ts)
+    e = to_epoch(ts)
     e = e - (e % bucket)
     whole = int(e)
     ms = int(round((e - whole) * 1000))
@@ -57,7 +50,8 @@ def agg(vals, how):
 
 def load_spine(path, bucket, how):
     """→ ({bucketkey: {col: agg}}, [numeric col 순서])."""
-    rows = list(csv.DictReader(open(path)))
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
     if not rows:
         return {}, []
     cols = [c for c in rows[0] if c != "ts"]
@@ -77,7 +71,8 @@ def load_spine(path, bucket, how):
 
 def load_gpu(path, bucket, how):
     """→ ({bucketkey: {col: val}}, [col 순서]). 버스별로 rx/tx pivot, MB/s→GB/s."""
-    rows = list(csv.DictReader(open(path)))
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
     if not rows:
         return {}, []
     buses = []

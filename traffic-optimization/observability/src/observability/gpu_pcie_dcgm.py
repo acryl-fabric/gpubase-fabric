@@ -24,23 +24,10 @@ gpu_pcie_dcgm — DCGM 기반 GPU PCIe rx/tx 수집기 (nvidia-smi dmon 완전 �
 
 용법: python -m observability.gpu_pcie_dcgm --csv out.csv --ms 100 --secs 20
 """
-import argparse, re, subprocess, sys, time
+import argparse, subprocess, sys, time
 
-
-def gpu_bus_map():
-    out = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id",
-                          "--format=csv,noheader"], capture_output=True, text=True).stdout
-    m = {}
-    for line in out.splitlines():
-        p = [x.strip() for x in line.split(",")]
-        if len(p) == 2:
-            m[p[0]] = p[1]
-    return m
-
-
-def ts_ms():
-    t = time.time()
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t)) + f".{int((t % 1) * 1000):03d}"
+from .nvidia import dcgm_rates, gpu_bus_map
+from .timestamps import ts_ms
 
 
 def main():
@@ -52,7 +39,6 @@ def main():
     args = ap.parse_args()
 
     busmap = gpu_bus_map()
-    interval_s = args.ms / 1000.0
     f = open(args.csv, "w") if args.csv else sys.stdout
     f.write("ts,gpu,bus,rxpci_MBps,txpci_MBps\n")
 
@@ -60,24 +46,8 @@ def main():
     p = subprocess.Popen(["dcgmi", "dmon", "-e", "1009,1010", "-d", str(args.ms)],
                          stdout=subprocess.PIPE, text=True)
     t0 = time.time()
-    seen = {}
     try:
-        for line in p.stdout:
-            s = line.strip()
-            if not s or s.startswith("#") or s.startswith("ID"):
-                continue
-            m = re.match(r"GPU\s+(\d+)\s+(\S+)\s+(\S+)", s)
-            if not m:
-                continue
-            g, tx_s, rx_s = m.group(1), m.group(2), m.group(3)
-            n = seen.get(g, 0); seen[g] = n + 1
-            if n < args.skip_first:        # 누적 첫 샘플 버림
-                continue
-            try:
-                tx = float(tx_s) / 1e6   # PROF_PCIE_*_BYTES = bytes/초(rate) → MB/s
-                rx = float(rx_s) / 1e6
-            except ValueError:
-                continue                    # N/A (미지원 GPU)
+        for g, rx, tx in dcgm_rates(p.stdout, args.skip_first):   # MB/s, 첫 누적·N/A 제외
             f.write(f"{ts_ms()},{g},{busmap.get(g,'?')},{rx:.1f},{tx:.1f}\n")
             f.flush()
             if time.time() - t0 > args.secs:

@@ -20,10 +20,11 @@ CSV 저장/사후 병합 없이 터미널에서 바로 본다(Ctrl-C 종료).
 전제: perf 권한(paranoid<=0), nv-hostengine 실행(gpu/all 모드).
 용법: python -m observability.mon_watch [--mode all] [-i 0.5] [--dev mlx5_0] [--netdev ens9f0np0] [--ms 500]
 """
-import argparse, os, re, subprocess, sys, threading, time
+import argparse, os, re, subprocess, threading, time
 
 from .pcie_pathmon import discover_paths
 from .lib_spine import collect_row
+from .nvidia import dcgm_rates, gpu_bus_map
 
 
 def _short_gpu(n):
@@ -75,18 +76,8 @@ class DcgmStream(threading.Thread):
         super().__init__(daemon=True)
         self.ms = ms
         self.latest = {}          # gpu -> (rx_GBps, tx_GBps)
-        self.busmap = self._busmap()
+        self.busmap = gpu_bus_map()
         self.err = None
-
-    def _busmap(self):
-        out = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id",
-                              "--format=csv,noheader"], capture_output=True, text=True).stdout
-        m = {}
-        for l in out.splitlines():
-            p = [x.strip() for x in l.split(",")]
-            if len(p) == 2:
-                m[p[0]] = p[1]
-        return m
 
     def run(self):
         try:
@@ -95,16 +86,8 @@ class DcgmStream(threading.Thread):
         except FileNotFoundError:
             self.err = "dcgmi 없음"; return
         got = False
-        for line in p.stdout:
-            m = re.match(r"GPU\s+(\d+)\s+(\S+)\s+(\S+)", line.strip())
-            if not m:
-                continue
-            try:
-                tx = float(m.group(2)) / 1e9   # bytes/s → GB/s
-                rx = float(m.group(3)) / 1e9
-            except ValueError:
-                continue
-            self.latest[m.group(1)] = (rx, tx)
+        for g, rx, tx in dcgm_rates(p.stdout, skip_first=0):   # MB/s
+            self.latest[g] = (rx / 1000, tx / 1000)   # → GB/s
             got = True
         if not got and self.err is None:
             self.err = "DCGM 데이터 없음 (nv-hostengine 실행 확인)"

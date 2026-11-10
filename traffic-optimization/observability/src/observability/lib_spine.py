@@ -28,8 +28,12 @@ lib_spine — 노드 내/경계 통합 "시간정렬" 진단 수집기 (진단 s
 """
 import argparse, glob, os, re, subprocess, sys, time
 
-from .pcie_pathmon import discover_paths, _perf_events, _read, _parse_perf_csv  # 코어 재사용
+from . import pcie_pathmon
+from .pcie_pathmon import (discover_paths, _perf_events, _read, _parse_perf_csv,  # 코어 재사용
+                           _perf_stat, iio_gbps)
+from .timestamps import ts_ms
 
+SYS_IB = "/sys/class/infiniband"
 IMC_BYTES_PER_CAS = 64
 UPI_BYTES_PER_FLIT = float(os.environ.get("EXP_UPI_MULT", "7.111"))  # ⚠️ *2에서 검증
 
@@ -43,7 +47,7 @@ MLX5_COUNTERS = [
 
 def _uncore_ns(prefix):
     ns = set()
-    for d in glob.glob(f"/sys/devices/{prefix}_*"):
+    for d in glob.glob(f"{pcie_pathmon.SYS_UNC}/{prefix}_*"):
         m = re.search(re.escape(prefix) + r"_(\d+)$", d)
         if m:
             ns.add(int(m.group(1)))
@@ -64,26 +68,15 @@ def build_perf_events(paths):
 
 def _run_perf(events, interval):
     """--per-socket 로 die 분리 수집. 반환: ([(die,val,unit,ev), ...], denied)."""
-    cmd = ["perf", "stat", "-a", "--per-socket", "-x", ","]  # 이벤트마다 -e 따로(콤마충돌 회피)
-    for e in events:
-        cmd += ["-e", e]
-    cmd += ["sleep", str(interval)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    out = r.stderr  # perf stat -x 는 stderr
+    out = _perf_stat(events, interval)
     denied = ("perf_event_paranoid" in out) or ("Permission denied" in out) or ("Access denied" in out)
     return list(_parse_perf_csv(out)), denied
-
-def _iio_gbps(v, interval):
-    val, unit = v
-    if unit.upper().startswith("MI"):     # MiB
-        return val * 1024 * 1024 / 1e9 / interval
-    return val / 1e9 / interval
 
 def mlx5_snapshot(dev):
     if not dev:
         return {}
     port = os.environ.get("EXP_IB_PORT", "1")
-    base = f"/sys/class/infiniband/{dev}/ports/{port}/hw_counters"
+    base = f"{SYS_IB}/{dev}/ports/{port}/hw_counters"
     snap = {}
     for c in MLX5_COUNTERS:
         v = _read(f"{base}/{c}")
@@ -98,8 +91,12 @@ def ethtool_pause(netdev):
     if not netdev:
         return {}
     r = subprocess.run(["ethtool", "-S", netdev], capture_output=True, text=True)
+    return parse_pause(r.stdout)
+
+def parse_pause(text):
+    """`ethtool -S` 출력 → {pause 카운터 이름: 값}."""
     snap = {}
-    for line in r.stdout.splitlines():
+    for line in text.splitlines():
         if "pause" in line.lower():
             k, _, val = line.strip().partition(":")
             try:
@@ -110,22 +107,19 @@ def ethtool_pause(netdev):
 
 def collect_row(paths, dev, netdev, interval, tag=""):
     a_m = mlx5_snapshot(dev); a_e = ethtool_pause(netdev)
-    _t = time.time()   # ms 해상도(서브초 병합용) — merge_timeseries 와 동일 포맷
-    t0 = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(_t)) + f".{int((_t % 1) * 1000):03d}"
+    t0 = ts_ms()   # ms 해상도(서브초 병합용) — merge_timeseries 와 동일 포맷
     rows, denied = _run_perf(build_perf_events(paths), interval)
     b_m = mlx5_snapshot(dev); b_e = ethtool_pause(netdev)
 
     row = {"ts": t0, "tag": tag}
-    # perf 결과를 die-aware 로 분류. iio 는 (die,stack,dir,port), imc/upi 는 노드 합.
+    # perf 결과를 die-aware 로 분류. iio 는 (die,stack,dir), imc/upi 는 노드 합.
     iio = {}
     imc_r = imc_w = upi = 0.0
     for die, val, unit, ev in rows:
         m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
         if m:
-            gb = val * 1024 * 1024 / 1e9 / interval if unit.upper().startswith("MI") \
-                 else val / 1e9 / interval
             key = (die, int(m.group(1)), m.group(2))       # (die,stack,dir), 포트 합산
-            iio[key] = iio.get(key, 0.0) + gb
+            iio[key] = iio.get(key, 0.0) + iio_gbps(val, unit, interval)
         elif re.search(r"uncore_imc_\d+/cas_count_read", ev):
             imc_r += val * 1024 * 1024 if unit.upper().startswith("MI") else val * IMC_BYTES_PER_CAS
         elif re.search(r"uncore_imc_\d+/cas_count_write", ev):

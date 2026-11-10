@@ -100,6 +100,12 @@ def _link_cap_gbps(bdf):
         byte_per_lane = gts * 1e9 * (128/130) / 8
     return byte_per_lane * width / 1e9  # GB/s
 
+def _lspci_name(bdf):
+    """lspci 장치 이름(클래스 접두어 제외, 38자). 없으면 빈 문자열."""
+    out = subprocess.run(["lspci", "-s", bdf.split(":", 1)[1]],
+                         capture_output=True, text=True).stdout.strip()
+    return out.split(": ", 1)[-1][:38] if out else ""
+
 def discover_paths():
     """경로 목록 반환: 각 항목 = dict(label,bdf,numa,stack,port,cap_gbps,name)."""
     stackmap = _iio_stack_map()
@@ -117,9 +123,7 @@ def discover_paths():
             continue
         n, die = stack
         numa = _read(f"{SYS_PCI}/{bdf}/numa_node")
-        name = subprocess.run(["lspci", "-s", bdf.split(":", 1)[1]],
-                              capture_output=True, text=True).stdout.strip()
-        name = name.split(": ", 1)[-1][:38] if name else lab
+        name = _lspci_name(bdf) or lab
         paths.append(dict(label=lab, bdf=bdf, numa=numa, stack=n, die=die,
                           port=rp_dev, cap_gbps=_link_cap_gbps(bdf), name=name))
     # 같은 stack/port 를 공유하는 장치(예: NIC 2포트)는 하나로 접힘 — 그대로 둔다(경로=물리링크)
@@ -176,6 +180,37 @@ def sample_get(sample, p):
             return v
     return {"in": 0.0, "out": 0.0}
 
+def iio_gbps(val, unit, interval):
+    """perf 가 준 IIO free-running 값 → GB/s. perf 는 sysfs .scale/.unit 을 적용해
+    보통 MiB 로 준다(단위가 MiB 가 아니면 바이트로 본다)."""
+    if unit.upper().startswith("MI"):
+        return val * 1024 * 1024 / 1e9 / interval
+    return val / 1e9 / interval
+
+def _perf_stat(events, interval, per_socket=True):
+    """perf stat -a -x, 를 interval 초 실행하고 출력 텍스트(stderr)를 반환."""
+    cmd = ["perf", "stat", "-a"] + (["--per-socket"] if per_socket else []) + ["-x", ","]
+    # 콤마 조인 금지: 이벤트마다 -e 따로. (UPI 등 이벤트 내부 콤마와 구분자 충돌 회피)
+    for e in events:
+        cmd += ["-e", e]
+    cmd += ["sleep", str(interval)]
+    return subprocess.run(cmd, capture_output=True, text=True).stderr  # perf stat -x 는 stderr
+
+def _perf_denied(out):
+    return "perf_event_paranoid" in out or "Permission" in out or "Access" in out
+
+def parse_iio_sample(out, interval):
+    """perf stat 출력 → {(die,stack): {'in':GBps,'out':GBps}}. 스택의 포트는 합산한다."""
+    res = {}
+    for die, val, unit, ev in _parse_perf_csv(out):
+        m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
+        if not m:
+            continue
+        n, direction = int(m.group(1)), m.group(2)
+        d = res.setdefault((die, n), {"in": 0.0, "out": 0.0})   # (die,stack) 단위로 포트 합산
+        d["in" if direction == "bw_in" else "out"] += iio_gbps(val, unit, interval)
+    return res
+
 def sample_once(paths, interval=1.0):
     """perf 로 interval 초 동안 경로별 bw_in/bw_out 을 읽어 GB/s dict 반환.
     반환: {(die,stack,port): {'in':GBps,'out':GBps}}  / 권한 없으면 RuntimeError.
@@ -183,31 +218,13 @@ def sample_once(paths, interval=1.0):
     ⚠️ dual-socket die-collision 수정(2026-08, *2): stack 번호가 소켓마다 중복되므로
        (예: A100=stack3/die0, RTX=stack3/die1, 둘 다 port2) --per-socket 으로 die 를
        분리하지 않으면 서로 다른 소켓의 동일 (stack,port) 장치 대역폭이 하나로 합쳐진다."""
-    events = sorted(set(_perf_events(paths)))
-    # 콤마 조인 금지: 이벤트마다 -e 따로. (UPI 등 이벤트 내부 콤마와 구분자 충돌 회피)
-    cmd = ["perf", "stat", "-a", "--per-socket", "-x", ","]
-    for e in events:
-        cmd += ["-e", e]
-    cmd += ["sleep", str(interval)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    out = r.stderr  # perf stat -x 는 stderr 로 출력
-    if "perf_event_paranoid" in out or "Permission" in out or "Access" in out:
+    out = _perf_stat(sorted(set(_perf_events(paths))), interval)
+    if _perf_denied(out):
         raise RuntimeError(
             "perf uncore 접근 거부. 다음 중 하나 필요:\n"
             "  sudo sysctl kernel.perf_event_paranoid=-1\n"
             "  또는  sudo setcap cap_perfmon,cap_sys_ptrace+ep $(command -v perf)")
-    res = {}
-    for die, val, unit, ev in _parse_perf_csv(out):
-        m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
-        if not m:
-            continue
-        # perf 가 scale 적용 후 MiB 단위로 주는 게 일반적 → GB/s 로 환산
-        gb = val * (1024*1024) / 1e9 / interval if unit.upper().startswith("MI") \
-             else val / 1e9 / interval
-        n, direction = int(m.group(1)), m.group(2)
-        d = res.setdefault((die, n), {"in": 0.0, "out": 0.0})   # (die,stack) 단위로 포트 합산
-        d["in" if direction == "bw_in" else "out"] += gb
-    return res
+    return parse_iio_sample(out, interval)
 
 def _fmt_table(paths, sample):
     hdr = f"{'경로':<10}{'BDF':<14}{'NUMA':<5}{'stack.port':<11}" \
@@ -233,14 +250,14 @@ def _upi_sample(interval=1.0):
     if not ns:
         return None
     mult = float(os.environ.get("EXP_UPI_MULT", "7.111"))  # B/flit, 검증 대상
-    cmd = ["perf", "stat", "-a", "-x", ","]
-    for n in sorted(set(ns)):
-        cmd += ["-e", f"uncore_upi_{n}/event=0x02,umask=0x0f/"]  # 이벤트마다 -e 따로
-    cmd += ["sleep", str(interval)]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    out = r.stderr
-    if "perf_event_paranoid" in out or "Permission" in out or "Access" in out:
+    events = [f"uncore_upi_{n}/event=0x02,umask=0x0f/" for n in sorted(set(ns))]
+    out = _perf_stat(events, interval, per_socket=False)
+    if _perf_denied(out):
         return None
+    return parse_upi(out, mult, interval)
+
+def parse_upi(out, mult, interval):
+    """perf stat -x, (노드 합산) 출력의 UPI flit 수 × mult(B/flit) → GB/s."""
     tot = 0.0
     for line in out.splitlines():
         f = line.split(",")

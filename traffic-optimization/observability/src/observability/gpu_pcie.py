@@ -19,15 +19,7 @@ gpu_pcie — per-GPU PCIe rx/tx(MB/s) 수집기 (nvidia-smi dmon 기반).
 """
 import argparse, subprocess, sys, time
 
-def gpu_bus_map():
-    out = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id",
-                          "--format=csv,noheader"], capture_output=True, text=True).stdout
-    m = {}
-    for line in out.splitlines():
-        parts = [x.strip() for x in line.split(",")]
-        if len(parts) == 2:
-            m[parts[0]] = parts[1]
-    return m
+from .nvidia import gpu_bus_map, parse_dmon_line
 
 def main():
     ap = argparse.ArgumentParser()
@@ -44,15 +36,10 @@ def main():
     t0 = time.time()
     try:
         for line in p.stdout:
-            if line.startswith("#"):
+            r = parse_dmon_line(line)
+            if r is None:
                 continue
-            parts = line.split()
-            if len(parts) < 3:
-                continue
-            try:
-                g = parts[0]; rx = float(parts[1]); tx = float(parts[2])
-            except ValueError:
-                continue
+            g, rx, tx = r
             f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')},{g},{busmap.get(g,'?')},{rx},{tx}\n")
             f.flush()
             if time.time() - t0 > args.secs:

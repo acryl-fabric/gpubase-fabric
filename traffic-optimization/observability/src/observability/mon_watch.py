@@ -26,6 +26,49 @@ from .pcie_pathmon import discover_paths
 from .lib_spine import collect_row
 
 
+def _short_gpu(n):
+    n = n.replace("NVIDIA ", "").strip()
+    if "A100" in n:
+        return "A100"
+    m = re.search(r"RTX\D*(\w+)", n)
+    if m:
+        return "RTX" + m.group(1)
+    return n[:12]
+
+def _short_dev(name, label):
+    n = name or ""
+    if "Mellanox" in n or "ConnectX" in n:       # lspci 38자 컷에 [ConnectX-6] 짤림 대비
+        return "ConnectX-6"
+    m = re.search(r"\[([^\]]+)\]", n)
+    if m:
+        return m.group(1)
+    if label == "NVMe":
+        return "NVMe"
+    if "Intel" in n and label == "NIC":
+        return "Intel-NIC"
+    return n[:10]
+
+def _shortbus(bdf):
+    return bdf.lower().split(":", 1)[-1]          # "0000:31:00.0" → "31:00.0"
+
+def build_names(paths):
+    """{짧은버스 → 친근한 이름}. GPU는 nvidia-smi, NIC/NVMe는 lspci."""
+    names = {}
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=pci.bus_id,name",
+                              "--format=csv,noheader"], capture_output=True, text=True).stdout
+        for l in out.splitlines():
+            p = [x.strip() for x in l.split(",", 1)]
+            if len(p) == 2:
+                names[_shortbus(p[0])] = _short_gpu(p[1])
+    except Exception:
+        pass
+    for p in paths:
+        k = _shortbus(p["bdf"])
+        names.setdefault(k, _short_dev(p.get("name", ""), p["label"]))
+    return names
+
+
 class DcgmStream(threading.Thread):
     """dcgmi dmon 을 백그라운드로 띄워 GPU별 (rx,tx) GB/s 최신값 유지."""
     def __init__(self, ms):
@@ -67,7 +110,7 @@ class DcgmStream(threading.Thread):
             self.err = "DCGM 데이터 없음 (nv-hostengine 실행 확인)"
 
 
-def render(mode, ts, paths, row, gpu):
+def render(mode, ts, paths, row, gpu, names):
     out = ["\033[2J\033[H"]   # 화면 클리어 + 홈
     out.append(f"── mon_watch  mode={mode}  {ts} ──   (Ctrl-C 종료)\n")
 
@@ -80,7 +123,8 @@ def render(mode, ts, paths, row, gpu):
             c = cap[p["bdf"]]
             ip = f"{100*bi/c:3.0f}%" if c else "  -"
             op = f"{100*bo/c:3.0f}%" if c else "  -"
-            out.append(f"  {p['label']:<8}{p['bdf']}  in {bi:6.2f}({ip})  out {bo:6.2f}({op})  cap {c:.0f}")
+            nm = names.get(_shortbus(p["bdf"]), "")
+            out.append(f"  {p['label']:<8}{nm:<11}{p['bdf']}  in {bi:6.2f}({ip})  out {bo:6.2f}({op})  cap {c:.0f}")
         out.append(f"  mem  R {row.get('mem.read',0):5.1f}  W {row.get('mem.write',0):5.1f}   "
                    f"UPI {row.get('upi.tx',0):5.2f}  GB/s")
         nz = [(k.split('.', 1)[1], row[k]) for k in row
@@ -94,7 +138,8 @@ def render(mode, ts, paths, row, gpu):
         for g in sorted(gpu.latest):
             rx, tx = gpu.latest[g]
             bus = gpu.busmap.get(g, "?")
-            out.append(f"  GPU{g} {bus}  rx {rx:6.2f}  tx {tx:6.2f}  GB/s")
+            nm = names.get(_shortbus(bus), "")
+            out.append(f"  GPU{g} {nm:<9}{bus}  rx {rx:6.2f}  tx {tx:6.2f}  GB/s")
     print("\n".join(out), flush=True)
 
 
@@ -108,6 +153,7 @@ def main():
     args = ap.parse_args()
 
     paths = discover_paths() if args.mode in ("perf", "all") else []
+    names = build_names(paths)
     gpu = None
     if args.mode in ("gpu", "all"):
         gpu = DcgmStream(args.ms); gpu.start()
@@ -121,7 +167,7 @@ def main():
                 time.sleep(args.interval)
                 ts = time.strftime("%H:%M:%S")
                 row = None
-            render(args.mode, ts, paths, row, gpu)
+            render(args.mode, ts, paths, row, gpu, names)
     except KeyboardInterrupt:
         print("\n종료.")
 

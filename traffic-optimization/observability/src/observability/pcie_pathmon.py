@@ -1,0 +1,248 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+pcie_pathmon — 노드 내 PCIe 경로별 사용량 모니터 (v0, 경로별 현황 전용)
+
+무엇을 하나:
+  각 PCIe 엔드포인트(GPU/NIC/NVMe/...)를 그 장치가 매달린 Intel IIO uncore PMU
+  stack + port 에 매핑하고, free-running 대역폭 카운터로 경로별 in/out 대역폭을
+  읽어 링크 용량 대비 사용률(%)로 보여준다.
+
+무엇을 안 하나 (v0 scope):
+  job 귀속(어느 프로세스가 썼나)은 하지 않는다. IIO-stack/port 단위라 "어느 경로가
+  얼마나"까지만. job 귀속은 이후 DCGM/NCCL 상관 단계.
+
+구조:
+  코어 = discover_paths() + sample_once()  (라이브러리로 재사용)
+  어댑터 = --once / --watch (CLI),  --csv,  --prometheus PORT (exporter)
+
+전제:
+  - Intel 서버 CPU (Ice Lake+ 확인됨). /sys/devices/uncore_iio_free_running_* 존재.
+  - 대역폭 읽기에는 perf uncore 접근 권한 필요:
+        sudo sysctl kernel.perf_event_paranoid=-1   (또는 perf 에 CAP_PERFMON)
+    권한이 없으면 --discover(매핑 확인)까지는 root 없이 된다.
+"""
+import argparse, glob, os, re, subprocess, sys, time
+
+SYS_PCI = "/sys/bus/pci/devices"
+SYS_UNC = "/sys/devices"
+
+# 관심 장치 클래스 (PCI class code 상위 바이트)
+CLASS_HINT = {
+    "0x030": "GPU/VGA", "0x0302": "GPU", "0x0300": "VGA",
+    "0x0207": "NIC-IB", "0x0200": "NIC", "0x0208": "NIC",
+    "0x0108": "NVMe",
+}
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+def _dev_class_label(bdf):
+    cls = _read(f"{SYS_PCI}/{bdf}/class") or ""
+    for pfx, lab in CLASS_HINT.items():
+        if cls.startswith(pfx):
+            return lab
+    return None
+
+def _rootport_of(bdf):
+    """엔드포인트 bdf 의 상위 root port bdf (busXX:DD.F) 를 sysfs 경로에서 추출."""
+    real = os.path.realpath(f"{SYS_PCI}/{bdf}")
+    # 경로 예: .../pci0000:e2/0000:e2:02.0/0000:e3:00.0
+    hits = re.findall(r"0000:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]", real)
+    # 마지막이 자기 자신, 그 앞이 root port
+    return hits[-2] if len(hits) >= 2 else None
+
+def _iio_stack_map():
+    """{rootbus(hex2): (stack_index, die)} 를 uncore_iio_free_running_*/dieX 에서 구성.
+    die 파일은 uncore_iio_<N> 에 있으므로 그쪽을 읽고 free_running_<N> 과 같은 N을 쓴다."""
+    m = {}
+    for d in sorted(glob.glob(f"{SYS_UNC}/uncore_iio_[0-9]")):
+        n = int(re.search(r"uncore_iio_(\d+)", d).group(1))
+        for diefile in glob.glob(f"{d}/die[0-9]"):
+            die = int(re.search(r"die(\d+)", diefile).group(1))
+            val = _read(diefile)  # 예: "0000:16"
+            if val:
+                bus = val.split(":")[-1].lower()
+                m[bus] = (n, die)
+    return m
+
+def _link_cap_gbps(bdf):
+    """current_link_speed/width → 단방향 이론 대역폭(GB/s). root 불필요."""
+    sp = _read(f"{SYS_PCI}/{bdf}/current_link_speed") or ""
+    w = _read(f"{SYS_PCI}/{bdf}/current_link_width") or "0"
+    mgts = re.search(r"([\d.]+)\s*GT/s", sp)
+    if not mgts:
+        return None
+    gts = float(mgts.group(1))
+    width = int(w)
+    # per-lane 유효 바이트/s: Gen1/2 = 8b/10b (×0.8/10), Gen3+ = 128b/130b (×~0.985/8)
+    if gts <= 5.0:      # Gen1(2.5) / Gen2(5)
+        byte_per_lane = gts * 1e9 * 0.8 / 8
+    else:               # Gen3(8)/Gen4(16)/Gen5(32)
+        byte_per_lane = gts * 1e9 * (128/130) / 8
+    return byte_per_lane * width / 1e9  # GB/s
+
+def discover_paths():
+    """경로 목록 반환: 각 항목 = dict(label,bdf,numa,stack,port,cap_gbps,name)."""
+    stackmap = _iio_stack_map()
+    paths = []
+    for bdf in sorted(os.listdir(SYS_PCI)):
+        lab = _dev_class_label(bdf)
+        if not lab:
+            continue
+        rp = _rootport_of(bdf)
+        if not rp:
+            continue
+        rp_bus, rp_dev = rp.split(":")[1], int(rp.split(":")[2].split(".")[0], 16)
+        stack = stackmap.get(rp_bus.lower())
+        if not stack:
+            continue
+        n, die = stack
+        numa = _read(f"{SYS_PCI}/{bdf}/numa_node")
+        name = subprocess.run(["lspci", "-s", bdf.split(":", 1)[1]],
+                              capture_output=True, text=True).stdout.strip()
+        name = name.split(": ", 1)[-1][:38] if name else lab
+        paths.append(dict(label=lab, bdf=bdf, numa=numa, stack=n, die=die,
+                          port=rp_dev, cap_gbps=_link_cap_gbps(bdf), name=name))
+    # 같은 stack/port 를 공유하는 장치(예: NIC 2포트)는 하나로 접힘 — 그대로 둔다(경로=물리링크)
+    return paths
+
+def _perf_events(paths):
+    ev = []
+    for p in paths:
+        for direction in ("bw_in", "bw_out"):
+            ev.append(f"uncore_iio_free_running_{p['stack']}/{direction}_port{p['port']}/")
+    return ev
+
+def sample_once(paths, interval=1.0):
+    """perf 로 interval 초 동안 경로별 bw_in/bw_out 을 읽어 GB/s dict 반환.
+    반환: {(stack,port): {'in':GBps,'out':GBps}}  / 권한 없으면 RuntimeError."""
+    events = sorted(set(_perf_events(paths)))
+    cmd = ["perf", "stat", "-a", "-x", ",", "-e", ",".join(events),
+           "sleep", str(interval)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    out = r.stderr  # perf stat -x 는 stderr 로 출력
+    if "perf_event_paranoid" in out or "Permission" in out or "Access" in out:
+        raise RuntimeError(
+            "perf uncore 접근 거부. 다음 중 하나 필요:\n"
+            "  sudo sysctl kernel.perf_event_paranoid=-1\n"
+            "  또는  sudo setcap cap_perfmon,cap_sys_ptrace+ep $(command -v perf)")
+    res = {}
+    for line in out.splitlines():
+        f = line.split(",")
+        if len(f) < 3:
+            continue
+        val, unit, ev = f[0], f[1], f[2]
+        m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
+        if not m:
+            continue
+        try:
+            v = float(val)
+        except ValueError:
+            continue
+        # perf 가 scale 적용 후 MiB 단위로 주는 게 일반적 → GB/s 로 환산
+        gb = v * (1024*1024) / 1e9 / interval if unit.strip().upper().startswith("MI") \
+             else v / 1e9 / interval
+        n, direction, port = int(m.group(1)), m.group(2), int(m.group(3))
+        d = res.setdefault((n, port), {"in": 0.0, "out": 0.0})
+        d["in" if direction == "bw_in" else "out"] = gb
+    return res
+
+def _fmt_table(paths, sample):
+    hdr = f"{'경로':<10}{'BDF':<14}{'NUMA':<5}{'stack.port':<11}" \
+          f"{'in GB/s':>9}{'out GB/s':>10}{'cap':>8}{'in%':>6}{'out%':>6}"
+    print(hdr); print("-" * len(hdr))
+    for p in paths:
+        s = sample.get((p["stack"], p["port"]), {"in": 0, "out": 0}) if sample else {}
+        cap = p["cap_gbps"] or 0
+        bi, bo = s.get("in", 0), s.get("out", 0)
+        ip = f"{100*bi/cap:5.1f}" if cap else "  n/a"
+        op = f"{100*bo/cap:5.1f}" if cap else "  n/a"
+        print(f"{p['label']:<10}{p['bdf']:<14}{str(p['numa']):<5}"
+              f"{str(p['stack'])+'.'+str(p['port']):<11}"
+              f"{bi:9.2f}{bo:10.2f}{(str(round(cap,1)) if cap else '?'):>8}{ip:>6}{op:>6}")
+
+def main():
+    ap = argparse.ArgumentParser(description="노드 내 PCIe 경로별 사용량 (v0)")
+    ap.add_argument("--discover", action="store_true", help="매핑만 출력 (root 불필요)")
+    ap.add_argument("--once", action="store_true", help="1회 샘플")
+    ap.add_argument("--watch", action="store_true", help="주기 반복")
+    ap.add_argument("-i", "--interval", type=float, default=1.0)
+    ap.add_argument("--csv", metavar="FILE", help="CSV append 로그")
+    ap.add_argument("--prometheus", type=int, metavar="PORT",
+                    help="Prometheus exporter 로 노출 (경량 어댑터)")
+    args = ap.parse_args()
+
+    paths = discover_paths()
+    if not paths:
+        print("경로를 못 찾음. Intel IIO uncore PMU 가 있는 서버인지 확인.", file=sys.stderr)
+        sys.exit(2)
+
+    if args.discover or (not args.once and not args.watch and not args.prometheus):
+        print(f"# 발견된 PCIe 경로 {len(paths)}개 (root 불필요)\n")
+        _fmt_table(paths, sample=None)
+        print("\n# 대역폭 읽기: --once / --watch  (perf uncore 권한 필요)")
+        return
+
+    if args.prometheus:
+        _serve_prometheus(paths, args.prometheus, args.interval)
+        return
+
+    csv_f = open(args.csv, "a") if args.csv else None
+    if csv_f and os.stat(args.csv).st_size == 0:
+        csv_f.write("ts,label,bdf,stack,port,in_gbps,out_gbps,cap_gbps\n")
+    try:
+        while True:
+            sample = sample_once(paths, args.interval)
+            os.system("clear") if args.watch else None
+            print(f"# {time.strftime('%H:%M:%S')}  interval={args.interval}s")
+            _fmt_table(paths, sample)
+            if csv_f:
+                ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+                for p in paths:
+                    s = sample.get((p["stack"], p["port"]), {"in": 0, "out": 0})
+                    csv_f.write(f"{ts},{p['label']},{p['bdf']},{p['stack']},"
+                                f"{p['port']},{s['in']:.4f},{s['out']:.4f},"
+                                f"{p['cap_gbps'] or 0:.2f}\n")
+                csv_f.flush()
+            if not args.watch:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if csv_f:
+            csv_f.close()
+
+def _serve_prometheus(paths, port, interval):
+    try:
+        from prometheus_client import start_http_server, Gauge
+    except ImportError:
+        print("prometheus_client 필요: pip install prometheus_client", file=sys.stderr)
+        sys.exit(2)
+    g_in = Gauge("gpubase_fabric_pcie_path_bw_in_gbps", "PCIe path inbound GB/s", ["label", "bdf"])
+    g_out = Gauge("gpubase_fabric_pcie_path_bw_out_gbps", "PCIe path outbound GB/s", ["label", "bdf"])
+    g_ut = Gauge("gpubase_fabric_pcie_path_util_pct", "PCIe path utilization %", ["label", "bdf", "dir"])
+    start_http_server(port)
+    print(f"# exporter on :{port}/metrics  interval={interval}s")
+    while True:
+        sample = sample_once(paths, interval)
+        for p in paths:
+            s = sample.get((p["stack"], p["port"]), {"in": 0, "out": 0})
+            cap = p["cap_gbps"] or 0
+            g_in.labels(p["label"], p["bdf"]).set(s["in"])
+            g_out.labels(p["label"], p["bdf"]).set(s["out"])
+            if cap:
+                g_ut.labels(p["label"], p["bdf"], "in").set(100*s["in"]/cap)
+                g_ut.labels(p["label"], p["bdf"], "out").set(100*s["out"]/cap)
+
+if __name__ == "__main__":
+    main()

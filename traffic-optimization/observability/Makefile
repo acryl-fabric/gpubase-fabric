@@ -5,15 +5,30 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# Placeholder targets. Replace with real commands when code lands.
-# Contract: build and test must succeed on a GitHub-hosted ubuntu-latest runner.
+# Node-local tools, not a deployable service: no image or chart targets.
+# Contract: build and test must succeed on a GitHub-hosted ubuntu-latest runner
+# (no GPU, RDMA NIC or perf uncore access), so tests use fake sysfs and tool output.
 
 COMPONENT := observability
 
-.PHONY: build test
+PYTHON ?= python3
+VENV   := .venv
+PY     := $(VENV)/bin/python
+STAMP  := $(VENV)/.installed
 
-build:
-	@echo "[$(COMPONENT)] nothing to build yet (1차년도 개발 중 (12월 제출, 코드 반입 대기))"
+.PHONY: build test clean
 
-test:
-	@echo "[$(COMPONENT)] no tests yet (1차년도 개발 중 (12월 제출, 코드 반입 대기))"
+$(STAMP): pyproject.toml
+	$(PYTHON) -m venv $(VENV)
+	$(PY) -m pip install -q --upgrade pip
+	$(PY) -m pip install -q -e '.[test]'
+	@touch $(STAMP)
+
+build: $(STAMP)
+	$(PY) -m compileall -q src
+
+test: $(STAMP)
+	$(PY) -m pytest -q tests
+
+clean:
+	rm -rf $(VENV) build dist src/*.egg-info

@@ -76,9 +76,11 @@ def _iio_stack_map():
     return m
 
 def _link_cap_gbps(bdf):
-    """current_link_speed/width → 단방향 이론 대역폭(GB/s). root 불필요."""
-    sp = _read(f"{SYS_PCI}/{bdf}/current_link_speed") or ""
-    w = _read(f"{SYS_PCI}/{bdf}/current_link_width") or "0"
+    """max_link_speed/width → 단방향 이론 천장(GB/s). root 불필요.
+    idle 다운트레인(GPU가 놀 때 Gen1로 내려감)을 피하려 current 가 아닌 max 를 쓴다.
+    (*2 RTX PRO 4000: idle current=2.5GT/s(Gen1)지만 max=32GT/s(Gen5)) max 없으면 current 폴백."""
+    sp = _read(f"{SYS_PCI}/{bdf}/max_link_speed") or _read(f"{SYS_PCI}/{bdf}/current_link_speed") or ""
+    w = _read(f"{SYS_PCI}/{bdf}/max_link_width") or _read(f"{SYS_PCI}/{bdf}/current_link_width") or "0"
     mgts = re.search(r"([\d.]+)\s*GT/s", sp)
     if not mgts:
         return None
@@ -116,19 +118,71 @@ def discover_paths():
     # 같은 stack/port 를 공유하는 장치(예: NIC 2포트)는 하나로 접힘 — 그대로 둔다(경로=물리링크)
     return paths
 
+def _free_running_events(stack):
+    """해당 stack 의 free-running 이 실제 제공하는 (direction, port) 집합.
+    플랫폼에 따라 bw_out 이 없을 수 있고(예: *2 는 bw_in 만), mgmt NIC 는 범위 밖 포트라
+    존재하는 이벤트 파일만 내보내지 않으면 perf 가 syntax error 로 호출 전체를 죽인다."""
+    found = set()
+    for e in glob.glob(f"{SYS_UNC}/uncore_iio_free_running_{stack}/events/bw_*_port*"):
+        m = re.search(r"(bw_in|bw_out)_port(\d+)$", e)  # .scale/.unit 은 $ 앵커로 배제
+        if m:
+            found.add((m.group(1), int(m.group(2))))
+    return found
+
 def _perf_events(paths):
     ev = []
     for p in paths:
+        avail = _free_running_events(p["stack"])
         for direction in ("bw_in", "bw_out"):
+            if avail and (direction, p["port"]) not in avail:
+                continue  # 존재하지 않는 이벤트 제외 (bw_out 부재 / mgmt NIC port28 등)
             ev.append(f"uncore_iio_free_running_{p['stack']}/{direction}_port{p['port']}/")
     return ev
 
+def _parse_perf_csv(out):
+    """perf stat -x, 출력 파싱. --per-socket 이면 'S0,<ncpus>,val,unit,ev' 라
+    앞의 소켓/ncpus 를 흡수하고 die 를 채운다. 일반 출력이면 die=None.
+    yields (die, value, unit, event)."""
+    for line in out.splitlines():
+        f = line.split(",")
+        if not f or not f[0].strip():
+            continue
+        die, idx = None, 0
+        if re.match(r"S\d+$", f[0].strip()):        # --per-socket: S#,ncpus,val,unit,ev
+            die, idx = int(f[0].strip()[1:]), 2
+        if len(f) < idx + 3:
+            continue
+        try:
+            val = float(f[idx])
+        except ValueError:
+            continue
+        yield die, val, f[idx + 1].strip(), f[idx + 2].strip()
+
+def sample_get(sample, p):
+    """die-aware 조회 + 견고한 폴백((die,stack,port)→(None,stack,port)→die무시)."""
+    if not sample:
+        return {"in": 0.0, "out": 0.0}
+    for key in ((p.get("die"), p["stack"], p["port"]), (None, p["stack"], p["port"])):
+        if key in sample:
+            return sample[key]
+    for (d, s, pt), v in sample.items():            # 최후: die 무시(충돌 가능)
+        if s == p["stack"] and pt == p["port"]:
+            return v
+    return {"in": 0.0, "out": 0.0}
+
 def sample_once(paths, interval=1.0):
     """perf 로 interval 초 동안 경로별 bw_in/bw_out 을 읽어 GB/s dict 반환.
-    반환: {(stack,port): {'in':GBps,'out':GBps}}  / 권한 없으면 RuntimeError."""
+    반환: {(die,stack,port): {'in':GBps,'out':GBps}}  / 권한 없으면 RuntimeError.
+
+    ⚠️ dual-socket die-collision 수정(2026-08, *2): stack 번호가 소켓마다 중복되므로
+       (예: A100=stack3/die0, RTX=stack3/die1, 둘 다 port2) --per-socket 으로 die 를
+       분리하지 않으면 서로 다른 소켓의 동일 (stack,port) 장치 대역폭이 하나로 합쳐진다."""
     events = sorted(set(_perf_events(paths)))
-    cmd = ["perf", "stat", "-a", "-x", ",", "-e", ",".join(events),
-           "sleep", str(interval)]
+    # 콤마 조인 금지: 이벤트마다 -e 따로. (UPI 등 이벤트 내부 콤마와 구분자 충돌 회피)
+    cmd = ["perf", "stat", "-a", "--per-socket", "-x", ","]
+    for e in events:
+        cmd += ["-e", e]
+    cmd += ["sleep", str(interval)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     out = r.stderr  # perf stat -x 는 stderr 로 출력
     if "perf_event_paranoid" in out or "Permission" in out or "Access" in out:
@@ -137,23 +191,15 @@ def sample_once(paths, interval=1.0):
             "  sudo sysctl kernel.perf_event_paranoid=-1\n"
             "  또는  sudo setcap cap_perfmon,cap_sys_ptrace+ep $(command -v perf)")
     res = {}
-    for line in out.splitlines():
-        f = line.split(",")
-        if len(f) < 3:
-            continue
-        val, unit, ev = f[0], f[1], f[2]
+    for die, val, unit, ev in _parse_perf_csv(out):
         m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
         if not m:
             continue
-        try:
-            v = float(val)
-        except ValueError:
-            continue
         # perf 가 scale 적용 후 MiB 단위로 주는 게 일반적 → GB/s 로 환산
-        gb = v * (1024*1024) / 1e9 / interval if unit.strip().upper().startswith("MI") \
-             else v / 1e9 / interval
+        gb = val * (1024*1024) / 1e9 / interval if unit.upper().startswith("MI") \
+             else val / 1e9 / interval
         n, direction, port = int(m.group(1)), m.group(2), int(m.group(3))
-        d = res.setdefault((n, port), {"in": 0.0, "out": 0.0})
+        d = res.setdefault((die, n, port), {"in": 0.0, "out": 0.0})
         d["in" if direction == "bw_in" else "out"] = gb
     return res
 
@@ -162,7 +208,7 @@ def _fmt_table(paths, sample):
           f"{'in GB/s':>9}{'out GB/s':>10}{'cap':>8}{'in%':>6}{'out%':>6}"
     print(hdr); print("-" * len(hdr))
     for p in paths:
-        s = sample.get((p["stack"], p["port"]), {"in": 0, "out": 0}) if sample else {}
+        s = sample_get(sample, p) if sample else {}
         cap = p["cap_gbps"] or 0
         bi, bo = s.get("in", 0), s.get("out", 0)
         ip = f"{100*bi/cap:5.1f}" if cap else "  n/a"
@@ -209,7 +255,7 @@ def main():
             if csv_f:
                 ts = time.strftime("%Y-%m-%dT%H:%M:%S")
                 for p in paths:
-                    s = sample.get((p["stack"], p["port"]), {"in": 0, "out": 0})
+                    s = sample_get(sample, p)
                     csv_f.write(f"{ts},{p['label']},{p['bdf']},{p['stack']},"
                                 f"{p['port']},{s['in']:.4f},{s['out']:.4f},"
                                 f"{p['cap_gbps'] or 0:.2f}\n")
@@ -236,7 +282,7 @@ def _serve_prometheus(paths, port, interval):
     while True:
         sample = sample_once(paths, interval)
         for p in paths:
-            s = sample.get((p["stack"], p["port"]), {"in": 0, "out": 0})
+            s = sample_get(sample, p)
             cap = p["cap_gbps"] or 0
             g_in.labels(p["label"], p["bdf"]).set(s["in"])
             g_out.labels(p["label"], p["bdf"]).set(s["out"])

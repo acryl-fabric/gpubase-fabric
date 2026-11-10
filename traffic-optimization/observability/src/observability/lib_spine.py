@@ -110,7 +110,8 @@ def ethtool_pause(netdev):
 
 def collect_row(paths, dev, netdev, interval, tag=""):
     a_m = mlx5_snapshot(dev); a_e = ethtool_pause(netdev)
-    t0 = time.strftime("%Y-%m-%dT%H:%M:%S")
+    _t = time.time()   # ms 해상도(서브초 병합용) — merge_timeseries 와 동일 포맷
+    t0 = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(_t)) + f".{int((_t % 1) * 1000):03d}"
     rows, denied = _run_perf(build_perf_events(paths), interval)
     b_m = mlx5_snapshot(dev); b_e = ethtool_pause(netdev)
 

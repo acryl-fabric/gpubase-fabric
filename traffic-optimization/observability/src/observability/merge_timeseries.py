@@ -30,12 +30,22 @@ import argparse, csv, statistics, sys, time
 
 FMT = "%Y-%m-%dT%H:%M:%S"
 
+def _to_epoch(ts):
+    """ms 해상도 ISO(...:SS.mmm) 또는 초 해상도 ISO 모두 파싱 → epoch float."""
+    if "." in ts:
+        base, frac = ts.split(".", 1)
+        return time.mktime(time.strptime(base, FMT)) + float("0." + frac)
+    return time.mktime(time.strptime(ts, FMT))
+
 def bucket_key(ts, bucket):
-    if bucket <= 1:
-        return ts  # 초해상도 문자열이 곧 1s 버킷
-    e = int(time.mktime(time.strptime(ts, FMT)))
-    e -= e % bucket
-    return time.strftime(FMT, time.localtime(e))
+    """소수초 버킷 지원(0.01/0.1/0.5/1 ...). epoch 로 floor 후 ms-ISO 키로 환원."""
+    e = _to_epoch(ts)
+    e = e - (e % bucket)
+    whole = int(e)
+    ms = int(round((e - whole) * 1000))
+    if ms >= 1000:
+        whole += 1; ms = 0
+    return time.strftime(FMT, time.localtime(whole)) + f".{ms:03d}"
 
 def agg(vals, how):
     vals = [v for v in vals if v is not None]
@@ -102,7 +112,8 @@ def main():
     ap.add_argument("--spine", help="lib_spine spine.csv")
     ap.add_argument("--gpu", help="gpu_pcie gp.csv")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--bucket", type=int, default=1, help="버킷 크기(초). 기본 1")
+    ap.add_argument("--bucket", type=float, default=1.0,
+                    help="버킷 크기(초, 소수 가능: 0.01/0.1/0.5). 기본 1.0")
     ap.add_argument("--agg", choices=["p50", "mean"], default="p50")
     args = ap.parse_args()
 

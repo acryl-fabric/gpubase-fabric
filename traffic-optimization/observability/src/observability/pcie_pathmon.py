@@ -217,9 +217,74 @@ def _fmt_table(paths, sample):
               f"{str(p['stack'])+'.'+str(p['port']):<11}"
               f"{bi:9.2f}{bo:10.2f}{(str(round(cap,1)) if cap else '?'):>8}{ip:>6}{op:>6}")
 
+def _upi_sample(interval=1.0):
+    """UPI(크로스소켓) 집계 대역폭 GB/s. perf 권한 없으면 None. root 없으면 구조뷰만."""
+    ns = []
+    for d in glob.glob(f"{SYS_UNC}/uncore_upi_*"):
+        m = re.search(r"uncore_upi_(\d+)$", d)
+        if m:
+            ns.append(int(m.group(1)))
+    if not ns:
+        return None
+    mult = float(os.environ.get("EXP_UPI_MULT", "7.111"))  # B/flit, 검증 대상
+    cmd = ["perf", "stat", "-a", "-x", ","]
+    for n in sorted(set(ns)):
+        cmd += ["-e", f"uncore_upi_{n}/event=0x02,umask=0x0f/"]  # 이벤트마다 -e 따로
+    cmd += ["sleep", str(interval)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    out = r.stderr
+    if "perf_event_paranoid" in out or "Permission" in out or "Access" in out:
+        return None
+    tot = 0.0
+    for line in out.splitlines():
+        f = line.split(",")
+        if len(f) < 3:
+            continue
+        try:
+            v = float(f[0])
+        except ValueError:
+            continue
+        if "upi" in f[2].lower():
+            tot += v * mult
+    return tot / 1e9 / interval
+
+def render_topo(paths, sample=None, upi=None):
+    """소켓(NUMA)→IIO stack.port→엔드포인트 트리에 사용률을 오버레이."""
+    from collections import defaultdict
+    g = defaultdict(list)
+    for p in paths:
+        g[p["numa"]].append(p)
+    numas = sorted(g.keys(), key=lambda x: (x is None, x))
+    tail = "" if sample else "   (구조만 — 대역폭은 --topo --once, perf 권한 필요)"
+    print("# PCIe / UPI 토폴로지 + 사용률 오버레이" + tail + "\n")
+    for i, nn in enumerate(numas):
+        print(f"┌─ Socket / NUMA {nn}")
+        for p in sorted(g[nn], key=lambda x: (x["stack"], x["port"])):
+            cap = p["cap_gbps"] or 0
+            head = f"│  IIO {p['stack']}.{p['port']}/die{p['die']} ── {p['label']:<8} {p['bdf']}"
+            head += f"  cap={cap:.1f}" if cap else "  cap=?"
+            if sample:
+                s = sample_get(sample, p)
+                ip = 100 * s["in"] / cap if cap else 0
+                op = 100 * s["out"] / cap if cap else 0
+                head += f"  in {s['in']:.1f}({ip:.0f}%) out {s['out']:.1f}({op:.0f}%)"
+            print(head)
+            print(f"│       └ {p['name']}")
+        if i < len(numas) - 1:
+            if upi is not None:
+                u = f"tx≈{upi:.1f} GB/s"
+            elif sample is not None:
+                u = "n/a (uncore_upi 없음?)"
+            else:
+                u = "측정: --once"
+            print(f"╞══ UPI (크로스소켓) ══  {u}   ← GPUDirect RDMA GPU↔NIC 이 여기를 건넌다")
+    print("└─")
+
 def main():
     ap = argparse.ArgumentParser(description="노드 내 PCIe 경로별 사용량 (v0)")
     ap.add_argument("--discover", action="store_true", help="매핑만 출력 (root 불필요)")
+    ap.add_argument("--topo", action="store_true",
+                    help="토폴로지 트리로 렌더 (구조는 root 불필요, +--once 로 대역폭 오버레이)")
     ap.add_argument("--once", action="store_true", help="1회 샘플")
     ap.add_argument("--watch", action="store_true", help="주기 반복")
     ap.add_argument("-i", "--interval", type=float, default=1.0)
@@ -232,6 +297,17 @@ def main():
     if not paths:
         print("경로를 못 찾음. Intel IIO uncore PMU 가 있는 서버인지 확인.", file=sys.stderr)
         sys.exit(2)
+
+    if args.topo:
+        sample = upi = None
+        if args.once or args.watch:
+            try:
+                sample = sample_once(paths, args.interval)
+                upi = _upi_sample(args.interval)
+            except RuntimeError as e:
+                print(e, file=sys.stderr)
+        render_topo(paths, sample, upi)
+        return
 
     if args.discover or (not args.once and not args.watch and not args.prometheus):
         print(f"# 발견된 PCIe 경로 {len(paths)}개 (root 불필요)\n")

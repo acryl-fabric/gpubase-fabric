@@ -176,6 +176,28 @@ def test_topology_view_groups_paths_by_socket(sysfs, capsys):
     assert "tx≈1.5 GB/s" in out
 
 
+@pytest.mark.parametrize("rnic_numa, mgmt_numa, crosses", [
+    (0, 0, False),    # GPU 와 RDMA NIC 이 같은 소켓: 건너지 않는다
+    (1, 0, True),     # RDMA NIC 이 다른 소켓
+    (0, 1, False),    # 다른 소켓에 있는 것이 RDMA 를 하지 않는 NIC 뿐이면 해당 없음
+])
+def test_cross_socket_note_only_when_gpu_and_rdma_nic_are_on_different_sockets(
+        sysfs, capsys, rnic_numa, mgmt_numa, crosses):
+    root = {0: ("16", "0000:16:02.0", "0000:16:03.0"), 1: ("97", "0000:97:02.0", "0000:97:03.0")}
+    sysfs.iio_stack(3, die=0, root_bus="30")
+    sysfs.iio_stack(0, die=0, root_bus="16")
+    sysfs.iio_stack(0, die=1, root_bus="97")
+    sysfs.endpoint("0000:31:00.0", "0000:30:02.0", cls="0x030200", numa=0)             # GPU
+    rnic = sysfs.endpoint("0000:aa:00.0", root[rnic_numa][1], cls="0x020000", numa=rnic_numa)
+    (rnic / "infiniband" / "mlx5_0").mkdir(parents=True)
+    sysfs.endpoint("0000:bb:00.0", root[mgmt_numa][2], cls="0x020000", numa=mgmt_numa)  # 관리용 NIC
+    sysfs.endpoint("0000:98:00.0", "0000:97:04.0", cls="0x010802", numa=1)              # NVMe
+    pm.render_topo(pm.discover_paths())
+    out = capsys.readouterr().out
+    assert "UPI (" in out
+    assert ("GPUDirect RDMA" in out) is crosses
+
+
 def test_topology_view_prints_the_whole_device_name(sysfs, capsys):
     _dual_socket(sysfs)
     paths = pm.discover_paths()

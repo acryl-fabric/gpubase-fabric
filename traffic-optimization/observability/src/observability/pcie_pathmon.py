@@ -277,6 +277,16 @@ def parse_upi(out, mult, interval):
             tot += v * mult
     return tot / 1e9 / interval
 
+def _is_rdma(bdf):
+    """이 PCI 기능에 RDMA 장치가 등록돼 있는가 (<bdf>/infiniband/<장치>)."""
+    return os.path.isdir(f"{SYS_PCI}/{bdf}/infiniband")
+
+def _gpu_rnic_cross_socket(paths):
+    """GPU 와 RDMA NIC 이 서로 다른 NUMA 노드에 있는 조합이 하나라도 있는가."""
+    gpus = {p["numa"] for p in paths if p["label"] in ("GPU/VGA", "GPU", "VGA")}
+    rnics = {p["numa"] for p in paths if p["label"].startswith("NIC") and _is_rdma(p["bdf"])}
+    return any(g != n for g in gpus for n in rnics)
+
 def render_topo(paths, sample=None, upi=None):
     """소켓(NUMA)→IIO stack.port→엔드포인트 트리에 사용률을 오버레이."""
     from collections import defaultdict
@@ -284,6 +294,8 @@ def render_topo(paths, sample=None, upi=None):
     for p in paths:
         g[p["numa"]].append(p)
     numas = sorted(g.keys(), key=lambda x: (x is None, x))
+    # GPU 와 RDMA NIC 이 같은 소켓에 있으면 GPUDirect RDMA 는 UPI 를 건너지 않는다
+    note = "   ← GPUDirect RDMA GPU↔NIC 이 여기를 건넌다" if _gpu_rnic_cross_socket(paths) else ""
     tail = "" if sample else "   (구조만 — 대역폭은 --topo --once, perf 권한 필요)"
     print("# PCIe / UPI 토폴로지 + 사용률 오버레이" + tail + "\n")
     for i, nn in enumerate(numas):
@@ -306,7 +318,7 @@ def render_topo(paths, sample=None, upi=None):
                 u = "n/a (uncore_upi 없음?)"
             else:
                 u = "측정: --once"
-            print(f"╞══ UPI (크로스소켓) ══  {u}   ← GPUDirect RDMA GPU↔NIC 이 여기를 건넌다")
+            print(f"╞══ UPI (크로스소켓) ══  {u}{note}")
     print("└─")
 
 def main():

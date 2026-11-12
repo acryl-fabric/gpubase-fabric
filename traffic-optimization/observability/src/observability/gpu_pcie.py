@@ -9,10 +9,11 @@
 gpu_pcie — per-GPU PCIe rx/tx(MB/s) 수집기 (nvidia-smi dmon 기반).
 
 왜 nvidia-smi dmon 인가:
-  *2 실측(2026-08-02): uncore IIO free-running 은 GPU D2H 를 신뢰성 있게 못 잡고,
-  NVML nvmlDeviceGetPcieThroughput 은 ~0 을 반환(불안정). 반면
-  `nvidia-smi dmon -s t` 의 rxpci/txpci 는 로더(28.6 GB/s)와 일치(32000 MB/s).
-  → GPU PCIe 는 이 채널이 신뢰 채널. (*1 은 nvidia-smi 도 불신 — 노드별 이식성 결과.)
+  GPU 의 PCIe 송수신을 양방향으로 주는 채널이다. *2 실측(2026-08-02): NVML
+  nvmlDeviceGetPcieThroughput 은 ~0 을 반환(불안정)했고, `nvidia-smi dmon -s t` 의 rxpci/txpci 는
+  로더(28.6 GB/s)와 일치(32000 MB/s)했다. (*1 은 nvidia-smi 도 불신 — 노드별 이식성 결과.)
+  당시에는 uncore IIO free-running 이 GPU D2H 를 못 잡는다고 봤지만, 현재 버전의 pcie_pathmon 으로
+  다시 재면(2026-11, *2) bw_in 이 GPU→호스트 복사량과 맞는다. IIO 로는 그 한 방향만 보인다.
 
 용법:  python -m observability.gpu_pcie --csv results/gpu_pcie.csv --secs 30 [-i 1]
        spine(lib_spine) 과 병렬로 돌려 ts 로 merge → 토폴로지 GPU 노드 오버레이.

@@ -23,8 +23,8 @@ lib_spine — 노드 내/경계 통합 "시간정렬" 진단 수집기 (진단 s
 권한: perf uncore(iio/imc/upi) 는 perf_event_paranoid<=0 또는 CAP_PERFMON 필요.
       없으면 그 값들만 0 이 되고(_perf_denied=1), mlx5/ethtool 은 root 없이 읽힌다.
 
-⚠️ UNTESTED — *2 첫 실행 시 00_preflight.sh 로 검증 후 사용.
-   특히 UPI 바이트 환산(GPUBASE_FABRIC_UPI_MULT), imc/iio/upi 이벤트 문자열이 perf 출력과 맞는지 확인.
+한계: UPI 는 flit 수에 고정 계수(GPUBASE_FABRIC_UPI_MULT, 기본 7.111 B/flit)를 곱한 값이다.
+      이 계수는 참값과 대조해 보정하지 않았으므로 upi.tx 는 상대 비교에만 쓴다.
 """
 import argparse, glob, os, re, subprocess, sys, time
 
@@ -35,7 +35,7 @@ from .timestamps import ts_ms
 
 SYS_IB = "/sys/class/infiniband"
 IMC_BYTES_PER_CAS = 64
-UPI_BYTES_PER_FLIT = float(os.environ.get("GPUBASE_FABRIC_UPI_MULT", "7.111"))  # ⚠️ *2에서 검증
+UPI_BYTES_PER_FLIT = float(os.environ.get("GPUBASE_FABRIC_UPI_MULT", "7.111"))  # 보정하지 않은 계수
 
 MLX5_COUNTERS = [
     "out_of_buffer", "rx_discards",                                  # M1 역압
@@ -58,7 +58,7 @@ def build_perf_events(paths):
     for n in _uncore_ns("uncore_imc"):
         ev += [f"uncore_imc_{n}/cas_count_read/", f"uncore_imc_{n}/cas_count_write/"]
     for n in _uncore_ns("uncore_upi"):
-        # UNC_UPI_TxL_FLITS.ALL_DATA = event 0x02, umask 0x0f (Ice Lake). ⚠️ 검증 필요.
+        # UNC_UPI_TxL_FLITS.ALL_DATA = event 0x02, umask 0x0f (Ice Lake 에서 값이 읽히는 것을 확인)
         ev.append(f"uncore_upi_{n}/event=0x02,umask=0x0f/")
     seen, out = set(), []
     for e in ev:

@@ -8,6 +8,7 @@
 """GPU PCIe 수집기의 nvidia-smi·dcgmi 출력 파서."""
 import pytest
 
+from observability import gpu_pcie_dcgm as gd
 from observability import nvidia
 
 DCGM = """\
@@ -37,6 +38,63 @@ def test_dcgm_values_are_rates_and_first_sample_is_skipped():
 def test_dcgm_first_sample_kept_when_not_skipping():
     rows = list(nvidia.dcgm_rates(DCGM.splitlines(True), skip_first=0))
     assert rows[0] == ("0", pytest.approx(1.0), pytest.approx(123456.789012))
+
+
+# DCGM 4.2.2 의 dcgmi dmon 이 호스트 엔진에 연결하지 못할 때 표준출력에 쓰는 내용(종료 코드 235).
+# 호스트 엔진이 없는 포트를 가리켜 받은 실제 출력이다.
+UNREACHABLE = """\
+Error: unable to establish a connection to the specified host: 127.0.0.1:1
+Error: Unable to connect to host engine. Host engine connection invalid/disconnected.
+"""
+
+
+class FakeDcgmi:
+    def __init__(self, text):
+        self.stdout = iter(text.splitlines(True))
+
+    def terminate(self):
+        pass
+
+
+def _run_collector(monkeypatch, popen, argv):
+    monkeypatch.setattr(gd, "gpu_bus_map", lambda: {"0": "00000000:31:00.0"})
+    monkeypatch.setattr(gd.subprocess, "Popen", popen)
+    monkeypatch.setattr("sys.argv", ["gpu_pcie_dcgm"] + argv)
+    gd.main()
+
+
+def test_dcgm_collector_fails_with_guidance_when_host_engine_is_unreachable(
+        monkeypatch, tmp_path, capsys):
+    """헤더만 쓴 CSV 를 남기고 정상 종료하면 수집 실패를 알 수 없다."""
+    out = tmp_path / "gpu.csv"
+    with pytest.raises(SystemExit) as e:
+        _run_collector(monkeypatch, lambda *a, **k: FakeDcgmi(UNREACHABLE), ["--csv", str(out)])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "Unable to connect to host engine" in err and "nvidia-dcgm" in err
+    assert not out.exists()
+
+
+def test_dcgm_collector_fails_with_guidance_when_dcgmi_is_missing(monkeypatch, tmp_path, capsys):
+    out = tmp_path / "gpu.csv"
+    out.write_text("earlier run\n")
+
+    def no_dcgmi(*a, **k):
+        raise FileNotFoundError("dcgmi")
+
+    with pytest.raises(SystemExit) as e:
+        _run_collector(monkeypatch, no_dcgmi, ["--csv", str(out)])
+    assert e.value.code == 2
+    assert "DCGM" in capsys.readouterr().err
+    assert out.read_text() == "earlier run\n"            # 이전 결과를 지우지 않는다
+
+
+def test_dcgm_collector_writes_rows_until_the_time_limit(monkeypatch, tmp_path):
+    out = tmp_path / "gpu.csv"
+    _run_collector(monkeypatch, lambda *a, **k: FakeDcgmi(DCGM), ["--csv", str(out), "--secs", "0"])
+    lines = out.read_text().splitlines()
+    assert lines[0] == "ts,gpu,bus,rxpci_MBps,txpci_MBps"
+    assert [line.split(",", 1)[1] for line in lines[1:]] == ["0,00000000:31:00.0,1500.0,28700.0"]
 
 
 @pytest.mark.parametrize("line, expected", [

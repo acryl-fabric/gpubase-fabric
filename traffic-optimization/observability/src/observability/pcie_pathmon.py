@@ -199,10 +199,11 @@ def _perf_stat(events, interval, per_socket=True):
 def _perf_denied(out):
     return "perf_event_paranoid" in out or "Permission" in out or "Access" in out
 
-def parse_iio_sample(out, interval):
-    """perf stat 출력 → {(die,stack): {'in':GBps,'out':GBps}}. 스택의 포트는 합산한다."""
+def iio_sample(rows, interval):
+    """_parse_perf_csv 가 낸 행들 → {(die,stack): {'in':GBps,'out':GBps}}. 스택의 포트는 합산한다.
+    IIO free-running 이 아닌 행은 건너뛴다(lib_spine 은 IMC·UPI 와 한 번에 받는다)."""
     res = {}
-    for die, val, unit, ev in _parse_perf_csv(out):
+    for die, val, unit, ev in rows:
         m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
         if not m:
             continue
@@ -210,6 +211,10 @@ def parse_iio_sample(out, interval):
         d = res.setdefault((die, n), {"in": 0.0, "out": 0.0})   # (die,stack) 단위로 포트 합산
         d["in" if direction == "bw_in" else "out"] += iio_gbps(val, unit, interval)
     return res
+
+def parse_iio_sample(out, interval):
+    """perf stat 출력 → {(die,stack): {'in':GBps,'out':GBps}}."""
+    return iio_sample(_parse_perf_csv(out), interval)
 
 def sample_once(paths, interval=1.0):
     """perf 로 interval 초 동안 경로별 bw_in/bw_out 을 읽어 GB/s dict 반환.

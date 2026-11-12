@@ -30,7 +30,7 @@ import argparse, glob, os, re, subprocess, sys, time
 
 from . import pcie_pathmon
 from .pcie_pathmon import (discover_paths, _perf_events, _read, _parse_perf_csv,  # 코어 재사용
-                           _perf_stat, iio_gbps)
+                           _perf_stat, iio_sample, sample_get)
 from .timestamps import ts_ms
 
 SYS_IB = "/sys/class/infiniband"
@@ -112,31 +112,22 @@ def collect_row(paths, dev, netdev, interval, tag=""):
     b_m = mlx5_snapshot(dev); b_e = ethtool_pause(netdev)
 
     row = {"ts": t0, "tag": tag}
-    # perf 결과를 die-aware 로 분류. iio 는 (die,stack,dir), imc/upi 는 노드 합.
-    iio = {}
+    # perf 결과를 분류. iio 는 (die,stack) 단위, imc/upi 는 노드 합.
+    iio = iio_sample(rows, interval)
     imc_r = imc_w = upi = 0.0
     for die, val, unit, ev in rows:
-        m = re.search(r"free_running_(\d+)/(bw_in|bw_out)_port(\d+)", ev)
-        if m:
-            key = (die, int(m.group(1)), m.group(2))       # (die,stack,dir), 포트 합산
-            iio[key] = iio.get(key, 0.0) + iio_gbps(val, unit, interval)
-        elif re.search(r"uncore_imc_\d+/cas_count_read", ev):
+        if re.search(r"uncore_imc_\d+/cas_count_read", ev):
             imc_r += val * 1024 * 1024 if unit.upper().startswith("MI") else val * IMC_BYTES_PER_CAS
         elif re.search(r"uncore_imc_\d+/cas_count_write", ev):
             imc_w += val * 1024 * 1024 if unit.upper().startswith("MI") else val * IMC_BYTES_PER_CAS
         elif re.search(r"(uncore_upi_\d+|upi\d+_data)", ev):
             upi += val * UPI_BYTES_PER_FLIT
-    # PCIe iio: die-collision 회피 — (die,stack,port) 로 조회, 폴백 순서대로
+    # PCIe iio: pcie_pathmon 과 같은 조회(sample_get). 방향별로 따로 찾으면 한 소켓에 없는
+    # 방향의 값을 같은 stack 번호를 쓰는 다른 소켓에서 가져오게 된다.
     for p in paths:
-        for d, dev_ev in (("in", "bw_in"), ("out", "bw_out")):
-            gb = iio.get((p.get("die"), p["stack"], dev_ev))
-            if gb is None:
-                gb = iio.get((None, p["stack"], dev_ev))
-            if gb is None:
-                for (dd, ss, dr), v in iio.items():
-                    if ss == p["stack"] and dr == dev_ev:
-                        gb = v; break
-            row[f"pcie.{p['label']}.{p['bdf']}.{d}"] = round(gb or 0.0, 3)
+        s = sample_get(iio, p)
+        for d in ("in", "out"):
+            row[f"pcie.{p['label']}.{p['bdf']}.{d}"] = round(s[d], 3)
     row["mem.read"] = round(imc_r / 1e9 / interval, 3)
     row["mem.write"] = round(imc_w / 1e9 / interval, 3)
     row["upi.tx"] = round(upi / 1e9 / interval, 3)

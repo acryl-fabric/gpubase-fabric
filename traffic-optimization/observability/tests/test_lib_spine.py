@@ -70,6 +70,30 @@ def test_collect_row_puts_node_boundary_and_fabric_in_one_window(node, monkeypat
     assert row["pfc.rx_prio3_pause"] == 3
 
 
+def test_collect_row_keeps_sockets_apart_per_direction(sysfs, monkeypatch, perf_out):
+    """같은 stack 번호(3)가 두 소켓에 있다. 소켓0 에는 bw_in 행만, 소켓1 에는 bw_out 행만 있을 때
+    소켓0 장치의 out 에 소켓1 값이 들어가면 안 된다(pcie_pathmon.sample_get 과 같은 결과)."""
+    sysfs.iio_stack(3, die=0, root_bus="30")
+    sysfs.iio_stack(3, die=1, root_bus="c9")
+    sysfs.endpoint("0000:31:00.0", "0000:30:02.0", cls="0x030200", numa=0)
+    sysfs.endpoint("0000:ca:00.0", "0000:c9:02.0", cls="0x030200", numa=1)
+    paths = pm.discover_paths()
+    out = perf_out((0, 100, "MiB", "uncore_iio_free_running_3/bw_in_port2/"),
+                   (1, 7, "MiB", "uncore_iio_free_running_3/bw_out_port2/"))
+    monkeypatch.setattr(ls, "_run_perf", lambda events, interval: (list(pm._parse_perf_csv(out)), False))
+    row = ls.collect_row(paths, "", "", 0.5)
+
+    assert row["pcie.GPU/VGA.0000:31:00.0.in"] == round(100 * MIB / 1e9 / 0.5, 3)
+    assert row["pcie.GPU/VGA.0000:31:00.0.out"] == 0.0
+    assert row["pcie.GPU/VGA.0000:ca:00.0.in"] == 0.0
+    assert row["pcie.GPU/VGA.0000:ca:00.0.out"] == round(7 * MIB / 1e9 / 0.5, 3)
+    sample = pm.parse_iio_sample(out, 0.5)
+    for p in paths:
+        s = pm.sample_get(sample, p)
+        assert row[f"pcie.{p['label']}.{p['bdf']}.in"] == round(s["in"], 3)
+        assert row[f"pcie.{p['label']}.{p['bdf']}.out"] == round(s["out"], 3)
+
+
 def test_collect_row_flags_denied_perf(node, monkeypatch):
     paths, _ = node
     monkeypatch.setattr(ls, "_run_perf", lambda events, interval: ([], True))

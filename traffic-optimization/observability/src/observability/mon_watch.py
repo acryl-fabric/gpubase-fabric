@@ -130,9 +130,9 @@ def main():
     ap = argparse.ArgumentParser(description="통합 모니터링 실시간 watch")
     ap.add_argument("--mode", choices=["perf", "gpu", "all"], default="all")
     ap.add_argument("-i", "--interval", type=float, default=0.5, help="화면 갱신 주기(초)")
-    ap.add_argument("--dev", default=os.environ.get("EXP_IB_DEV"),
+    ap.add_argument("--dev", default=os.environ.get("GPUBASE_FABRIC_IB_DEV"),
                     help="RNIC 카운터를 읽을 RDMA 장치 (기본: 자동 탐지, ACTIVE 포트 우선)")
-    ap.add_argument("--netdev", default=os.environ.get("EXP_NETDEV"),
+    ap.add_argument("--netdev", default=os.environ.get("GPUBASE_FABRIC_NETDEV"),
                     help="pause 카운터를 읽을 인터페이스 (기본: --dev 장치의 인터페이스)")
     ap.add_argument("--ms", type=int, default=500, help="DCGM 샘플 간격(ms)")
     args = ap.parse_args()

@@ -88,6 +88,14 @@ def test_parse_upi_multiplies_flits_by_bytes_per_flit():
     assert pm.parse_upi(out, mult=8.0, interval=2.0) == pytest.approx(4000 * 8.0 / 1e9 / 2.0)
 
 
+def test_upi_bytes_per_flit_can_be_set_from_the_environment(sysfs, monkeypatch):
+    sysfs.uncore("uncore_upi_0")
+    monkeypatch.setattr(pm, "_perf_stat", lambda events, interval, per_socket=True:
+                        "1000,,uncore_upi_0/event=0x02,umask=0x0f/,1000,100.00,,\n")
+    monkeypatch.setenv("GPUBASE_FABRIC_UPI_MULT", "8")
+    assert pm._upi_sample(1.0) == pytest.approx(1000 * 8 / 1e9)
+
+
 # --------------------------------------------------------------------------- 링크 용량
 
 @pytest.mark.parametrize("card, slot, width, expected", [

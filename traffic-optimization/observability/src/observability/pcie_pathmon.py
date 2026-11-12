@@ -255,7 +255,7 @@ def _upi_sample(interval=1.0):
             ns.append(int(m.group(1)))
     if not ns:
         return None
-    mult = float(os.environ.get("EXP_UPI_MULT", "7.111"))  # B/flit, 검증 대상
+    mult = float(os.environ.get("GPUBASE_FABRIC_UPI_MULT", "7.111"))  # B/flit, 검증 대상
     events = [f"uncore_upi_{n}/event=0x02,umask=0x0f/" for n in sorted(set(ns))]
     out = _perf_stat(events, interval, per_socket=False)
     if _perf_denied(out):

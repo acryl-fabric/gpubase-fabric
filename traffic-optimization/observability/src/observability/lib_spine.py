@@ -24,7 +24,7 @@ lib_spine — 노드 내/경계 통합 "시간정렬" 진단 수집기 (진단 s
       없으면 그 값들만 0 이 되고(_perf_denied=1), mlx5/ethtool 은 root 없이 읽힌다.
 
 ⚠️ UNTESTED — *2 첫 실행 시 00_preflight.sh 로 검증 후 사용.
-   특히 UPI 바이트 환산(EXP_UPI_MULT), imc/iio/upi 이벤트 문자열이 perf 출력과 맞는지 확인.
+   특히 UPI 바이트 환산(GPUBASE_FABRIC_UPI_MULT), imc/iio/upi 이벤트 문자열이 perf 출력과 맞는지 확인.
 """
 import argparse, glob, os, re, subprocess, sys, time
 
@@ -35,7 +35,7 @@ from .timestamps import ts_ms
 
 SYS_IB = "/sys/class/infiniband"
 IMC_BYTES_PER_CAS = 64
-UPI_BYTES_PER_FLIT = float(os.environ.get("EXP_UPI_MULT", "7.111"))  # ⚠️ *2에서 검증
+UPI_BYTES_PER_FLIT = float(os.environ.get("GPUBASE_FABRIC_UPI_MULT", "7.111"))  # ⚠️ *2에서 검증
 
 MLX5_COUNTERS = [
     "out_of_buffer", "rx_discards",                                  # M1 역압
@@ -79,7 +79,7 @@ def default_rdma_dev():
         devs = sorted(os.listdir(SYS_IB))
     except OSError:
         return ""
-    port = os.environ.get("EXP_IB_PORT", "1")
+    port = os.environ.get("GPUBASE_FABRIC_IB_PORT", "1")
     for d in devs:
         if "ACTIVE" in (_read(f"{SYS_IB}/{d}/ports/{port}/state") or ""):
             return d
@@ -107,7 +107,7 @@ def resolve_rdma(dev=None, netdev=None):
 def mlx5_snapshot(dev):
     if not dev:
         return {}
-    port = os.environ.get("EXP_IB_PORT", "1")
+    port = os.environ.get("GPUBASE_FABRIC_IB_PORT", "1")
     base = f"{SYS_IB}/{dev}/ports/{port}/hw_counters"
     snap = {}
     for c in MLX5_COUNTERS:
@@ -186,12 +186,12 @@ def _csv_header(path):
 
 def main():
     ap = argparse.ArgumentParser(description="통합 시간정렬 진단 수집기(spine)")
-    ap.add_argument("--dev", default=os.environ.get("EXP_IB_DEV"),
+    ap.add_argument("--dev", default=os.environ.get("GPUBASE_FABRIC_IB_DEV"),
                     help="RNIC 카운터를 읽을 RDMA 장치 (기본: 자동 탐지, ACTIVE 포트 우선. '' 이면 읽지 않음)")
-    ap.add_argument("--netdev", default=os.environ.get("EXP_NETDEV"),
+    ap.add_argument("--netdev", default=os.environ.get("GPUBASE_FABRIC_NETDEV"),
                     help="pause 카운터를 읽을 인터페이스 (기본: --dev 장치의 인터페이스. '' 이면 읽지 않음)")
     ap.add_argument("-i", "--interval", type=float,
-                    default=float(os.environ.get("EXP_INTERVAL", "0.2")))
+                    default=float(os.environ.get("GPUBASE_FABRIC_INTERVAL", "0.2")))
     ap.add_argument("--duration", type=float, default=0.0, help="초; 0이면 무한(Ctrl-C까지)")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--csv")

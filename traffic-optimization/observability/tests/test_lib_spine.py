@@ -186,14 +186,37 @@ def test_main_reads_the_detected_rdma_device_by_default(node, sysfs, monkeypatch
     seen = {}
     monkeypatch.setattr(ls, "ethtool_pause", lambda netdev: seen.setdefault("netdev", netdev) and {})
     monkeypatch.setattr(ls, "_run_perf", lambda events, interval: ([], False))
-    monkeypatch.delenv("EXP_IB_DEV", raising=False)
-    monkeypatch.delenv("EXP_NETDEV", raising=False)
+    monkeypatch.delenv("GPUBASE_FABRIC_IB_DEV", raising=False)
+    monkeypatch.delenv("GPUBASE_FABRIC_NETDEV", raising=False)
     monkeypatch.setattr("sys.argv", ["lib_spine", "--once"])
     ls.main()
     out, err = capsys.readouterr()
     assert "mlx.out_of_buffer=0" in out
     assert seen["netdev"] == "ens1f0np0"
     assert "mlx5_0 / ens1f0np0" in err
+
+
+def test_defaults_come_from_gpubase_fabric_environment_variables(node, sysfs, monkeypatch, capsys):
+    paths, hw = node
+    sysfs.rdma("mlx5_7", {"out_of_buffer": 3}, port=2)
+    seen = {}
+    monkeypatch.setattr(ls, "ethtool_pause", lambda netdev: seen.setdefault("netdev", netdev) and {})
+
+    def fake_run_perf(events, interval):
+        seen["interval"] = interval
+        return [], False
+
+    monkeypatch.setattr(ls, "_run_perf", fake_run_perf)
+    monkeypatch.setenv("GPUBASE_FABRIC_IB_DEV", "mlx5_7")
+    monkeypatch.setenv("GPUBASE_FABRIC_IB_PORT", "2")
+    monkeypatch.setenv("GPUBASE_FABRIC_NETDEV", "bond0")
+    monkeypatch.setenv("GPUBASE_FABRIC_INTERVAL", "0.05")
+    monkeypatch.setattr("sys.argv", ["lib_spine", "--once"])
+    ls.main()
+    out = capsys.readouterr().out
+    # mlx5_7 의 2번 포트에는 out_of_buffer 만 있다(node 의 mlx5_0 1번 포트와 다르다)
+    assert "mlx.out_of_buffer=0" in out and "mlx.np_cnp_sent" not in out
+    assert seen == {"netdev": "bond0", "interval": 0.05}
 
 
 def test_parse_pause_keeps_pause_counters_only():

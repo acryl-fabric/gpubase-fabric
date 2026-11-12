@@ -105,6 +105,10 @@ def parse_pause(text):
                 pass
     return snap
 
+def _ordered_union(a, b):
+    """a 의 키 순서를 따르고, b 에만 있는 키를 뒤에 붙인다(set 과 달리 실행마다 순서가 같다)."""
+    return list(a) + [k for k in b if k not in a]
+
 def collect_row(paths, dev, netdev, interval, tag=""):
     a_m = mlx5_snapshot(dev); a_e = ethtool_pause(netdev)
     t0 = ts_ms()   # ms 해상도(서브초 병합용) — merge_timeseries 와 동일 포맷
@@ -131,13 +135,22 @@ def collect_row(paths, dev, netdev, interval, tag=""):
     row["mem.read"] = round(imc_r / 1e9 / interval, 3)
     row["mem.write"] = round(imc_w / 1e9 / interval, 3)
     row["upi.tx"] = round(upi / 1e9 / interval, 3)
-    # 경계/패브릭 delta
-    for c in set(a_m) | set(b_m):
+    # 경계/패브릭 delta. 열 순서는 실행마다 같아야 한다: mlx 는 MLX5_COUNTERS 순, pause 는 ethtool 출력 순.
+    for c in _ordered_union(a_m, b_m):
         row[f"mlx.{c}"] = b_m.get(c, 0) - a_m.get(c, 0)
-    for c in set(a_e) | set(b_e):
+    for c in _ordered_union(a_e, b_e):
         row[f"pfc.{c}"] = b_e.get(c, 0) - a_e.get(c, 0)
     row["_perf_denied"] = int(denied)
     return row
+
+def _csv_header(path):
+    """이미 있는 CSV 의 헤더 열 목록. 파일이 없거나 비어 있으면 None."""
+    try:
+        with open(path) as f:
+            first = f.readline().strip()
+    except OSError:
+        return None
+    return first.split(",") if first else None
 
 def main():
     ap = argparse.ArgumentParser(description="통합 시간정렬 진단 수집기(spine)")
@@ -156,9 +169,10 @@ def main():
         print("경로 발견 실패 — Intel IIO uncore 없는 서버?", file=sys.stderr)
         sys.exit(2)
 
-    cols = None; f = None; newfile = False
+    cols = None; f = None; appending = False
     if args.csv:
-        newfile = (not os.path.exists(args.csv)) or os.stat(args.csv).st_size == 0
+        cols = _csv_header(args.csv)     # 기존 파일에 덧붙일 때는 그 파일의 열 순서를 따른다
+        appending = cols is not None
         f = open(args.csv, "a")
     warned = False; start = time.time()
     try:
@@ -171,8 +185,13 @@ def main():
             if f:
                 if cols is None:
                     cols = [k for k in row.keys() if not k.startswith("_")]
-                    if newfile:
-                        f.write(",".join(cols) + "\n")
+                    f.write(",".join(cols) + "\n")
+                elif appending:
+                    appending = False
+                    extra = [k for k in row if not k.startswith("_") and k not in cols]
+                    if extra:
+                        print(f"⚠️ {args.csv} 의 헤더에 없는 열 {len(extra)}개는 기록하지 않는다: "
+                              + ", ".join(extra), file=sys.stderr)
                 f.write(",".join(str(row.get(c, "")) for c in cols) + "\n"); f.flush()
             else:
                 print("  ".join(f"{k}={row[k]}" for k in row if not k.startswith("_")))

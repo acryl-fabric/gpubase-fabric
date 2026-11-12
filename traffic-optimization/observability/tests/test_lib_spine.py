@@ -6,6 +6,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """lib_spine: 노드 내부(IIO·IMC·UPI)와 경계(RNIC)·패브릭(PFC)을 한 시간 창으로 묶는 수집기."""
+import csv
 import re
 
 import pytest
@@ -92,6 +93,52 @@ def test_collect_row_keeps_sockets_apart_per_direction(sysfs, monkeypatch, perf_
         s = pm.sample_get(sample, p)
         assert row[f"pcie.{p['label']}.{p['bdf']}.in"] == round(s["in"], 3)
         assert row[f"pcie.{p['label']}.{p['bdf']}.out"] == round(s["out"], 3)
+
+
+def test_counter_columns_keep_a_fixed_order(node, monkeypatch):
+    """mlx.* 는 MLX5_COUNTERS 순서, pfc.* 는 ethtool 출력 순서로 나온다. 실행마다 순서가 바뀌면
+    이미 있는 CSV 에 덧붙일 때 헤더와 값이 어긋난다."""
+    paths, hw = node
+    for c in ls.MLX5_COUNTERS:
+        (hw / c).write_text("1\n")
+    pause = [f"rx_prio{i}_pause" for i in range(8)] + ["rx_pause_ctrl_phy", "tx_pause_ctrl_phy"]
+    monkeypatch.setattr(ls, "ethtool_pause", lambda netdev: {n: 0 for n in pause})
+    monkeypatch.setattr(ls, "_run_perf", lambda events, interval: ([], False))
+    row = ls.collect_row(paths, "mlx5_0", "eth0", 0.2)
+    assert [k for k in row if k.startswith("mlx.")] == [f"mlx.{c}" for c in ls.MLX5_COUNTERS]
+    assert [k for k in row if k.startswith("pfc.")] == [f"pfc.{n}" for n in pause]
+
+
+def test_counter_seen_only_after_the_window_is_appended_last():
+    assert ls._ordered_union({"b": 1, "a": 2}, {"c": 3, "a": 4}) == ["b", "a", "c"]
+
+
+def test_append_follows_the_header_of_an_existing_csv(node, monkeypatch, tmp_path, capsys):
+    """이미 있는 CSV 에 덧붙일 때는 그 파일의 헤더 순서로 쓰고, 헤더에 없는 열은 알리고 버린다."""
+    paths, hw = node
+    out = tmp_path / "spine.csv"
+    out.write_text("ts,tag,pfc.b,mlx.np_cnp_sent,pfc.a,mlx.out_of_buffer,mem.read\n"
+                   "2026-08-05T12:00:00.000,old,0,0,0,0,0.0\n")
+    pause = iter([{"a": 1, "b": 10, "c": 0}, {"a": 2, "b": 30, "c": 0}])
+    monkeypatch.setattr(ls, "ethtool_pause", lambda netdev: next(pause))
+
+    def fake_run_perf(events, interval):
+        (hw / "out_of_buffer").write_text("15\n")
+        return [], False
+
+    monkeypatch.setattr(ls, "_run_perf", fake_run_perf)
+    monkeypatch.setattr("sys.argv", ["lib_spine", "--once", "--csv", str(out), "--dev", "mlx5_0",
+                                     "--netdev", "eth0", "--tag", "new"])
+    ls.main()
+
+    assert out.read_text().count("ts,tag") == 1          # 헤더를 다시 쓰지 않는다
+    old, new = list(csv.DictReader(out.open()))
+    assert old["tag"] == "old" and new["tag"] == "new"
+    assert (new["mlx.out_of_buffer"], new["mlx.np_cnp_sent"]) == ("5", "0")
+    assert (new["pfc.a"], new["pfc.b"]) == ("1", "20")
+    assert new["mem.read"] == "0.0"
+    err = capsys.readouterr().err
+    assert "pfc.c" in err and "mlx.rx_write_requests" in err
 
 
 def test_collect_row_flags_denied_perf(node, monkeypatch):

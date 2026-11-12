@@ -18,12 +18,13 @@ gpu        = dcgmi dmon 을 백그라운드 스트림으로 띄워 최신값을 
 CSV 저장/사후 병합 없이 터미널에서 바로 본다(Ctrl-C 종료).
 
 전제: perf 권한(paranoid<=0), nv-hostengine 실행(gpu/all 모드).
-용법: python -m observability.mon_watch [--mode all] [-i 0.5] [--dev mlx5_0] [--netdev ens9f0np0] [--ms 500]
+용법: python -m observability.mon_watch [--mode all] [-i 0.5] [--dev <RDMA 장치>] [--netdev <인터페이스>] [--ms 500]
+      --dev/--netdev 를 생략하면 이 노드의 RDMA 장치(ACTIVE 포트 우선)와 그 인터페이스를 쓴다.
 """
 import argparse, os, re, subprocess, threading, time
 
 from .pcie_pathmon import discover_paths
-from .lib_spine import collect_row
+from .lib_spine import collect_row, resolve_rdma
 from .nvidia import dcgm_rates, gpu_bus_map
 
 
@@ -37,14 +38,13 @@ def _short_gpu(n):
     return n[:12]
 
 def _short_dev(name, label):
+    """lspci 전체 이름 → 화면 열 폭(10자)에 맞춘 짧은 이름."""
     n = name or ""
-    if "Mellanox" in n or "ConnectX" in n:       # lspci 38자 컷에 [ConnectX-6] 짤림 대비
-        return "ConnectX-6"
-    m = re.search(r"\[([^\]]+)\]", n)
-    if m:
-        return m.group(1)
     if label == "NVMe":
         return "NVMe"
+    m = re.search(r"\[([^\]]+)\]", n)             # 대괄호 안이 모델명: [ConnectX-6]
+    if m:
+        return m.group(1)[:10]
     if "Intel" in n and label == "NIC":
         return "Intel-NIC"
     return n[:10]
@@ -130,12 +130,15 @@ def main():
     ap = argparse.ArgumentParser(description="통합 모니터링 실시간 watch")
     ap.add_argument("--mode", choices=["perf", "gpu", "all"], default="all")
     ap.add_argument("-i", "--interval", type=float, default=0.5, help="화면 갱신 주기(초)")
-    ap.add_argument("--dev", default=os.environ.get("EXP_IB_DEV", "mlx5_0"))
-    ap.add_argument("--netdev", default=os.environ.get("EXP_NETDEV", "ens9f0np0"))
+    ap.add_argument("--dev", default=os.environ.get("EXP_IB_DEV"),
+                    help="RNIC 카운터를 읽을 RDMA 장치 (기본: 자동 탐지, ACTIVE 포트 우선)")
+    ap.add_argument("--netdev", default=os.environ.get("EXP_NETDEV"),
+                    help="pause 카운터를 읽을 인터페이스 (기본: --dev 장치의 인터페이스)")
     ap.add_argument("--ms", type=int, default=500, help="DCGM 샘플 간격(ms)")
     args = ap.parse_args()
 
     paths = discover_paths() if args.mode in ("perf", "all") else []
+    dev, netdev = resolve_rdma(args.dev, args.netdev) if args.mode in ("perf", "all") else ("", "")
     names = build_names(paths)
     gpu = None
     if args.mode in ("gpu", "all"):
@@ -144,7 +147,7 @@ def main():
     try:
         while True:
             if args.mode in ("perf", "all"):
-                row = collect_row(paths, args.dev, args.netdev, args.interval)  # interval 만큼 블록
+                row = collect_row(paths, dev, netdev, args.interval)  # interval 만큼 블록
                 ts = row["ts"]
             else:
                 time.sleep(args.interval)

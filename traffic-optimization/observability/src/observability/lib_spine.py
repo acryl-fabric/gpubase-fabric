@@ -72,6 +72,38 @@ def _run_perf(events, interval):
     denied = ("perf_event_paranoid" in out) or ("Permission denied" in out) or ("Access denied" in out)
     return list(_parse_perf_csv(out)), denied
 
+def default_rdma_dev():
+    """RNIC 카운터를 읽을 RDMA 장치: 포트가 ACTIVE 인 첫 장치, 없으면 이름순 첫 장치,
+    RDMA 장치가 없으면 빈 문자열."""
+    try:
+        devs = sorted(os.listdir(SYS_IB))
+    except OSError:
+        return ""
+    port = os.environ.get("EXP_IB_PORT", "1")
+    for d in devs:
+        if "ACTIVE" in (_read(f"{SYS_IB}/{d}/ports/{port}/state") or ""):
+            return d
+    return devs[0] if devs else ""
+
+def default_netdev(dev):
+    """RDMA 장치와 같은 PCI 기능에 달린 네트워크 인터페이스(pause 카운터용). 없으면 빈 문자열."""
+    if not dev:
+        return ""
+    try:
+        nets = sorted(os.listdir(f"{SYS_IB}/{dev}/device/net"))
+    except OSError:
+        return ""
+    return nets[0] if nets else ""
+
+def resolve_rdma(dev=None, netdev=None):
+    """--dev/--netdev 가 주어지지 않았으면(None) 이 노드에서 찾는다.
+    빈 문자열은 그 카운터를 읽지 않는다는 뜻이라 그대로 둔다."""
+    if dev is None:
+        dev = default_rdma_dev()
+    if netdev is None:
+        netdev = default_netdev(dev)
+    return dev, netdev
+
 def mlx5_snapshot(dev):
     if not dev:
         return {}
@@ -154,8 +186,10 @@ def _csv_header(path):
 
 def main():
     ap = argparse.ArgumentParser(description="통합 시간정렬 진단 수집기(spine)")
-    ap.add_argument("--dev", default=os.environ.get("EXP_IB_DEV", ""))
-    ap.add_argument("--netdev", default=os.environ.get("EXP_NETDEV", ""))
+    ap.add_argument("--dev", default=os.environ.get("EXP_IB_DEV"),
+                    help="RNIC 카운터를 읽을 RDMA 장치 (기본: 자동 탐지, ACTIVE 포트 우선. '' 이면 읽지 않음)")
+    ap.add_argument("--netdev", default=os.environ.get("EXP_NETDEV"),
+                    help="pause 카운터를 읽을 인터페이스 (기본: --dev 장치의 인터페이스. '' 이면 읽지 않음)")
     ap.add_argument("-i", "--interval", type=float,
                     default=float(os.environ.get("EXP_INTERVAL", "0.2")))
     ap.add_argument("--duration", type=float, default=0.0, help="초; 0이면 무한(Ctrl-C까지)")
@@ -169,6 +203,10 @@ def main():
         print("경로 발견 실패 — Intel IIO uncore 없는 서버?", file=sys.stderr)
         sys.exit(2)
 
+    dev, netdev = resolve_rdma(args.dev, args.netdev)
+    if args.dev is None and dev:
+        print(f"# RNIC 자동 탐지: {dev}" + (f" / {netdev}" if netdev else ""), file=sys.stderr)
+
     cols = None; f = None; appending = False
     if args.csv:
         cols = _csv_header(args.csv)     # 기존 파일에 덧붙일 때는 그 파일의 열 순서를 따른다
@@ -177,7 +215,7 @@ def main():
     warned = False; start = time.time()
     try:
         while True:
-            row = collect_row(paths, args.dev, args.netdev, args.interval, args.tag)
+            row = collect_row(paths, dev, netdev, args.interval, args.tag)
             if row.get("_perf_denied") and not warned:
                 print("⚠️ perf uncore 접근 거부 → PCIe/UPI/mem=0. "
                       "sudo sysctl kernel.perf_event_paranoid=-1", file=sys.stderr)

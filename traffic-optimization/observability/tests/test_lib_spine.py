@@ -155,6 +155,47 @@ def test_mlx5_snapshot_reads_known_numeric_counters(sysfs):
     assert ls.mlx5_snapshot("") == {}
 
 
+def test_default_rdma_device_is_the_one_with_an_active_port(sysfs):
+    """장치 이름을 가정하지 않는다. 포트가 ACTIVE 인 장치와 그 장치의 인터페이스를 고른다."""
+    sysfs.rdma("mlx5_0", {}, state="1: DOWN", netdev="ens1f0np0")
+    sysfs.rdma("mlx5_1", {}, state="4: ACTIVE", netdev="ens1f1np1")
+    assert ls.default_rdma_dev() == "mlx5_1"
+    assert ls.default_netdev("mlx5_1") == "ens1f1np1"
+    assert ls.resolve_rdma() == ("mlx5_1", "ens1f1np1")
+
+
+def test_default_rdma_device_falls_back_to_the_first_name(sysfs):
+    sysfs.rdma("rocep23s0f1", {}, state="1: DOWN")
+    sysfs.rdma("rocep23s0f0", {}, state="1: DOWN")
+    assert ls.resolve_rdma() == ("rocep23s0f0", "")     # 인터페이스가 없으면 pause 는 읽지 않는다
+
+
+def test_rdma_device_can_be_given_or_turned_off(sysfs, monkeypatch):
+    assert ls.resolve_rdma() == ("", "")                # RDMA 장치가 없는 노드
+    sysfs.rdma("mlx5_0", {}, netdev="ens1f0np0")
+    assert ls.resolve_rdma("", None) == ("", "")        # 빈 문자열 = 읽지 않는다
+    assert ls.resolve_rdma("mlx5_3", "eth7") == ("mlx5_3", "eth7")
+    assert ls.resolve_rdma(None, "bond0") == ("mlx5_0", "bond0")
+    monkeypatch.setattr(ls, "SYS_IB", str(sysfs.root / "no-such-dir"))
+    assert ls.resolve_rdma() == ("", "")                # /sys/class/infiniband 자체가 없는 노드
+
+
+def test_main_reads_the_detected_rdma_device_by_default(node, sysfs, monkeypatch, capsys):
+    paths, hw = node
+    sysfs.rdma("mlx5_0", {}, netdev="ens1f0np0")
+    seen = {}
+    monkeypatch.setattr(ls, "ethtool_pause", lambda netdev: seen.setdefault("netdev", netdev) and {})
+    monkeypatch.setattr(ls, "_run_perf", lambda events, interval: ([], False))
+    monkeypatch.delenv("EXP_IB_DEV", raising=False)
+    monkeypatch.delenv("EXP_NETDEV", raising=False)
+    monkeypatch.setattr("sys.argv", ["lib_spine", "--once"])
+    ls.main()
+    out, err = capsys.readouterr()
+    assert "mlx.out_of_buffer=0" in out
+    assert seen["netdev"] == "ens1f0np0"
+    assert "mlx5_0 / ens1f0np0" in err
+
+
 def test_parse_pause_keeps_pause_counters_only():
     text = ("NIC statistics:\n"
             "     rx_packets: 100\n"

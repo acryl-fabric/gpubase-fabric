@@ -101,10 +101,11 @@ def _link_cap_gbps(bdf):
     return byte_per_lane * width / 1e9  # GB/s
 
 def _lspci_name(bdf):
-    """lspci 장치 이름(클래스 접두어 제외, 38자). 없으면 빈 문자열."""
+    """lspci 장치 이름(클래스 접두어 제외). 없으면 빈 문자열.
+    자르지 않고 전체를 돌려준다. 줄여서 보여 주는 것은 표시하는 쪽이 한다."""
     out = subprocess.run(["lspci", "-s", bdf.split(":", 1)[1]],
                          capture_output=True, text=True).stdout.strip()
-    return out.split(": ", 1)[-1][:38] if out else ""
+    return out.split(": ", 1)[-1] if out else ""
 
 def discover_paths():
     """경로 목록 반환: 각 항목 = dict(label,bdf,numa,stack,port,cap_gbps,name)."""

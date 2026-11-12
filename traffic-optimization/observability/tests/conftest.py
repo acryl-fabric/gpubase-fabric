@@ -20,7 +20,7 @@ class FakeSysfs:
     - <root>/devices/pci0000:BB/<root port>/<endpoint>   (실제 장치 계층)
     - <root>/bus/pci/devices/<bdf> → 위 디렉터리로 가는 심볼릭 링크
     - <root>/devices/uncore_iio_N/dieM, uncore_iio_free_running_N/events/...
-    - <root>/class/infiniband/<dev>/ports/<port>/hw_counters/...
+    - <root>/class/infiniband/<dev>/ports/<port>/{state,hw_counters/...}, device/net/<netdev>
     """
 
     def __init__(self, root):
@@ -74,11 +74,15 @@ class FakeSysfs:
     def uncore(self, name):
         (self.devices / name).mkdir(exist_ok=True)
 
-    def rdma(self, dev, counters, port=1):
-        d = self.ib / dev / "ports" / str(port) / "hw_counters"
+    def rdma(self, dev, counters, port=1, state="4: ACTIVE", netdev=None):
+        p = self.ib / dev / "ports" / str(port)
+        d = p / "hw_counters"
         d.mkdir(parents=True, exist_ok=True)
+        (p / "state").write_text(f"{state}\n")
         for k, v in counters.items():
             (d / k).write_text(f"{v}\n")
+        if netdev:
+            (self.ib / dev / "device" / "net" / netdev).mkdir(parents=True, exist_ok=True)
         return d
 
 

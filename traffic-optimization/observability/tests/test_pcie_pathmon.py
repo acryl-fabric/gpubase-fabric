@@ -140,6 +140,22 @@ def test_discover_paths_on_dual_socket_node(sysfs):
     assert a["name"] == "Device 0000:31:00.0"
 
 
+def test_lspci_name_is_kept_in_full(monkeypatch):
+    """38자에서 자르면 모델 표기("[ConnectX-6]")가 잘린다. 줄이는 것은 표시하는 쪽이 한다."""
+    seen = {}
+
+    class Result:
+        stdout = "17:00.0 Ethernet controller: Mellanox Technologies MT28908 Family [ConnectX-6]\n"
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return Result()
+
+    monkeypatch.setattr(pm.subprocess, "run", fake_run)
+    assert pm._lspci_name("0000:17:00.0") == "Mellanox Technologies MT28908 Family [ConnectX-6]"
+    assert seen["cmd"] == ["lspci", "-s", "17:00.0"]
+
+
 def test_perf_events_cover_every_existing_port_of_each_stack(sysfs):
     """존재하는 이벤트만 요청한다(bw_out 이 없는 플랫폼). .scale/.unit 파일은 이벤트가 아니다."""
     _dual_socket(sysfs)
@@ -158,3 +174,11 @@ def test_topology_view_groups_paths_by_socket(sysfs, capsys):
     assert "IIO 3.2/die0" in out and "IIO 3.2/die1" in out
     assert "in 15.8(50%)" in out
     assert "tx≈1.5 GB/s" in out
+
+
+def test_topology_view_prints_the_whole_device_name(sysfs, capsys):
+    _dual_socket(sysfs)
+    paths = pm.discover_paths()
+    paths[0]["name"] = "Mellanox Technologies MT28908 Family [ConnectX-6]"
+    pm.render_topo(paths)
+    assert "└ Mellanox Technologies MT28908 Family [ConnectX-6]\n" in capsys.readouterr().out

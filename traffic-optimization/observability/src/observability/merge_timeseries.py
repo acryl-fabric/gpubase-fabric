@@ -31,14 +31,14 @@ import argparse, csv, statistics, sys, time
 from .timestamps import FMT, to_epoch
 
 def bucket_key(ts, bucket):
-    """소수초 버킷 지원(0.01/0.1/0.5/1 ...). epoch 로 floor 후 ms-ISO 키로 환원."""
-    e = to_epoch(ts)
-    e = e - (e % bucket)
-    whole = int(e)
-    ms = int(round((e - whole) * 1000))
-    if ms >= 1000:
-        whole += 1; ms = 0
-    return time.strftime(FMT, time.localtime(whole)) + f".{ms:03d}"
+    """소수초 버킷 지원(0.01/0.1/0.5/1 ...). 정수 ms 로 floor 한 뒤 ms-ISO 키로 환원.
+    부동소수 나머지(e % 0.1)로 내리면 버킷 경계에 정확히 놓인 샘플이 앞 버킷으로 넘어간다."""
+    ms = round(to_epoch(ts) * 1000)
+    step = round(bucket * 1000)
+    if step < 1:
+        raise ValueError("버킷은 1 ms 이상이어야 한다")
+    ms -= ms % step
+    return time.strftime(FMT, time.localtime(ms // 1000)) + f".{ms % 1000:03d}"
 
 def agg(vals, how):
     vals = [v for v in vals if v is not None]
@@ -114,6 +114,8 @@ def main():
 
     if not args.spine and not args.gpu:
         print("--spine 또는 --gpu 중 최소 하나 필요", file=sys.stderr); sys.exit(2)
+    if args.bucket < 0.001:
+        print("--bucket 은 0.001(1 ms) 이상이어야 한다", file=sys.stderr); sys.exit(2)
 
     spine, scols = load_spine(args.spine, args.bucket, args.agg) if args.spine else ({}, [])
     gpu, gcols = load_gpu(args.gpu, args.bucket, args.agg) if args.gpu else ({}, [])

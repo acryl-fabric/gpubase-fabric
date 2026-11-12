@@ -35,6 +35,33 @@ def test_bucket_key_floors_to_bucket(utc, ts, bucket, key):
     assert mt.bucket_key(ts, bucket) == key
 
 
+@pytest.mark.parametrize("ts, bucket, key", [
+    ("2026-08-05T12:00:00.000", 0.1, "2026-08-05T12:00:00.000"),
+    ("2026-08-05T12:00:00.100", 0.1, "2026-08-05T12:00:00.100"),
+    ("2026-08-05T12:00:00.200", 0.1, "2026-08-05T12:00:00.200"),
+    ("2026-08-05T12:00:00.010", 0.01, "2026-08-05T12:00:00.010"),
+    ("2026-08-05T12:00:59.990", 0.01, "2026-08-05T12:00:59.990"),
+])
+def test_sample_on_a_bucket_boundary_stays_in_its_own_bucket(utc, ts, bucket, key):
+    """부동소수 나머지 연산은 경계 샘플을 앞 버킷으로 보낸다(12:00:00.100 → …00.000)."""
+    assert mt.bucket_key(ts, bucket) == key
+
+
+@pytest.mark.parametrize("bucket", [0.01, 0.1, 0.5, 1])
+def test_every_millisecond_lands_in_the_right_bucket(utc, bucket):
+    step = round(bucket * 1000)
+    for sec in (0, 1, 59):
+        for ms in range(1000):
+            want = ms // step * step
+            assert mt.bucket_key(f"2026-08-05T12:00:{sec:02d}.{ms:03d}", bucket) == \
+                f"2026-08-05T12:00:{sec:02d}.{want:03d}"
+
+
+def test_bucket_below_one_millisecond_is_rejected(utc):
+    with pytest.raises(ValueError):
+        mt.bucket_key("2026-08-05T12:00:00.000", 0.0001)
+
+
 def test_agg_median_mean_and_empty():
     assert mt.agg([1.0, 2.0, 9.0], "p50") == 2.0
     assert mt.agg([1.0, 2.0, 9.0], "mean") == 4.0

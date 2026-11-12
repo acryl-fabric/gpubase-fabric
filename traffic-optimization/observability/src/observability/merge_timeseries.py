@@ -103,7 +103,8 @@ def load_gpu(path, bucket, how):
     return out, cols
 
 def main():
-    ap = argparse.ArgumentParser(description="이종 수집 CSV 공통 벽시계 버킷 병합")
+    ap = argparse.ArgumentParser(prog="python -m observability.merge_timeseries",
+                                 description="이종 수집 CSV 공통 벽시계 버킷 병합")
     ap.add_argument("--spine", help="lib_spine spine.csv")
     ap.add_argument("--gpu", help="gpu_pcie gp.csv")
     ap.add_argument("--out", required=True)

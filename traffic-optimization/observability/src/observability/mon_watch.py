@@ -127,7 +127,8 @@ def render(mode, ts, paths, row, gpu, names, note=""):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="통합 모니터링 실시간 watch")
+    ap = argparse.ArgumentParser(prog="python -m observability.mon_watch",
+                                 description="통합 모니터링 실시간 watch")
     ap.add_argument("--mode", choices=["perf", "gpu", "all"], default="all")
     ap.add_argument("-i", "--interval", type=float, default=0.5, help="화면 갱신 주기(초)")
     ap.add_argument("--dev", default=os.environ.get("GPUBASE_FABRIC_IB_DEV"),

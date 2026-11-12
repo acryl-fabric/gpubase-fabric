@@ -185,7 +185,8 @@ def _csv_header(path):
     return first.split(",") if first else None
 
 def main():
-    ap = argparse.ArgumentParser(description="통합 시간정렬 진단 수집기(spine)")
+    ap = argparse.ArgumentParser(prog="python -m observability.lib_spine",
+                                 description="통합 시간정렬 진단 수집기(spine)")
     ap.add_argument("--dev", default=os.environ.get("GPUBASE_FABRIC_IB_DEV"),
                     help="RNIC 카운터를 읽을 RDMA 장치 (기본: 자동 탐지, ACTIVE 포트 우선. '' 이면 읽지 않음)")
     ap.add_argument("--netdev", default=os.environ.get("GPUBASE_FABRIC_NETDEV"),

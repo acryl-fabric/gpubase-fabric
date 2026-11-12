@@ -22,7 +22,8 @@ import argparse, subprocess, sys, time
 from .nvidia import gpu_bus_map, parse_dmon_line
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(prog="python -m observability.gpu_pcie",
+                                 description="nvidia-smi 기반 GPU PCIe 수집기(1초 단위)")
     ap.add_argument("--csv")
     ap.add_argument("--secs", type=float, default=30)
     ap.add_argument("-i", "--interval", type=int, default=1)  # dmon -d, 초(최소 1)

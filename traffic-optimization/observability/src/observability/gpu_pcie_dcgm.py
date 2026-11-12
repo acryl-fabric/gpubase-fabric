@@ -48,7 +48,8 @@ def _watch(lines, seen):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="DCGM GPU PCIe 수집기(서브초)")
+    ap = argparse.ArgumentParser(prog="python -m observability.gpu_pcie_dcgm",
+                                 description="DCGM GPU PCIe 수집기(서브초)")
     ap.add_argument("--csv")
     ap.add_argument("--ms", type=int, default=100, help="샘플 간격(ms). DCGM 하한 확인용")
     ap.add_argument("--secs", type=float, default=30)

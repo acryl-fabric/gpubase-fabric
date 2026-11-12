@@ -399,7 +399,8 @@ def render_topo(paths, sample=None, upi=None):
     print("└─")
 
 def main():
-    ap = argparse.ArgumentParser(description="노드 내 PCIe 경로별 사용량 (v0)")
+    ap = argparse.ArgumentParser(prog="python -m observability.pcie_pathmon",
+                                 description="노드 내 PCIe 경로별 사용량 (v0)")
     ap.add_argument("--discover", action="store_true", help="매핑만 출력 (root 불필요)")
     ap.add_argument("--topo", action="store_true",
                     help="토폴로지 트리로 렌더 (구조는 root 불필요, +--once 로 대역폭 오버레이)")

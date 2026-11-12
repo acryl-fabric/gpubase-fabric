@@ -141,6 +141,16 @@ def test_append_follows_the_header_of_an_existing_csv(node, monkeypatch, tmp_pat
     assert "pfc.c" in err and "mlx.rx_write_requests" in err
 
 
+def test_collect_row_applies_the_iio_scale_correction(node, sysfs, monkeypatch, perf_out):
+    """lib_spine 과 pcie_pathmon 은 같은 환산을 쓴다. 보정이 없으면 수신 경로 사용률이 1/8 로 보인다."""
+    paths, _ = node
+    sysfs.cpu(0x6A)                                           # Ice Lake-SP, fixture 의 scale 은 4바이트
+    out = perf_out((0, 2699, "MiB", "uncore_iio_free_running_2/bw_in_port0/"))
+    monkeypatch.setattr(ls, "_run_perf", lambda events, interval: (list(pm._parse_perf_csv(out)), False))
+    row = ls.collect_row(paths, "", "", 1.0)
+    assert row["pcie.NIC-IB.0000:17:00.0.in"] == round(8 * 2699 * MIB / 1e9, 3)
+
+
 def test_collect_row_flags_denied_perf(node, monkeypatch):
     paths, _ = node
     monkeypatch.setattr(ls, "_run_perf", lambda events, interval: ([], True))

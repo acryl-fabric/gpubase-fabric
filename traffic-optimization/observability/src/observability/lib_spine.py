@@ -207,6 +207,9 @@ def main():
     if args.dev is None and dev:
         print(f"# RNIC 자동 탐지: {dev}" + (f" / {netdev}" if netdev else ""), file=sys.stderr)
 
+    if pcie_pathmon.iio_scale_note(paths):
+        print(f"# {pcie_pathmon.iio_scale_note(paths)}", file=sys.stderr)
+
     cols = None; f = None; appending = False
     if args.csv:
         cols = _csv_header(args.csv)     # 기존 파일에 덧붙일 때는 그 파일의 열 순서를 따른다

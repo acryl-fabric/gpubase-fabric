@@ -21,16 +21,38 @@ pcie_pathmon — 노드 내 PCIe 경로별 사용량 모니터 (v0, 경로별 �
   코어 = discover_paths() + sample_once()  (라이브러리로 재사용)
   어댑터 = --once / --watch (CLI),  --csv,  --prometheus PORT (exporter)
 
+IIO scale 보정:
+  Ice Lake·Sapphire Rapids 계열의 bw_in 카운터는 32바이트마다 1씩 오르는데, 2025-04 이전 커널은
+  sysfs .scale 을 4바이트로 알려 줘서 perf 값이 실제의 1/8 로 나온다. 그런 노드에서만 값에 8 을
+  곱한다(아래 iio_scale_fix). 계수는 GPUBASE_FABRIC_IIO_SCALE_FIX 로 바꾸고, 1 이면 원시값이다.
+
 전제:
   - Intel 서버 CPU (Ice Lake+ 확인됨). /sys/devices/uncore_iio_free_running_* 존재.
   - 대역폭 읽기에는 perf uncore 접근 권한 필요:
         sudo sysctl kernel.perf_event_paranoid=-1   (또는 perf 에 CAP_PERFMON)
     권한이 없으면 --discover(매핑 확인)까지는 root 없이 된다.
 """
-import argparse, glob, os, re, subprocess, sys, time
+import argparse, functools, glob, os, re, subprocess, sys, time
 
 SYS_PCI = "/sys/bus/pci/devices"
 SYS_UNC = "/sys/devices"
+PROC_CPUINFO = "/proc/cpuinfo"
+
+# IIO free-running bw_in 카운터의 단위. 아래 모델은 32바이트마다 1씩 오른다. 리눅스는 2025-04 의
+# "perf/x86/intel/uncore: Fix the scale of IIO free running counters on SNR/ICX/SPR" 전까지 이 모델에도
+# sysfs .scale 을 4바이트(3.814697266e-6 MiB)로 알려 줬고, 그 커널에서는 perf 값이 실제의 1/8 이다.
+# 수정된 커널은 3.0517578125e-5 를 알려 준다. Skylake-SP 계열은 4바이트가 맞는 값이므로
+# scale 만 보고 보정하면 안 되고 CPU 모델도 함께 본다.
+IIO_SCALE_4B = 3.814697266e-6
+IIO_32B_MODELS = {        # 커널이 32바이트 표를 쓰는 Intel family 6 모델
+    0x86,                 # Snow Ridge
+    0x6A, 0x6C,           # Ice Lake-SP, Ice Lake-D
+    0x8F, 0xCF,           # Sapphire Rapids, Emerald Rapids
+    0xAD, 0xAE,           # Granite Rapids, Granite Rapids-D
+    0xAF, 0xB6, 0xDD,     # Sierra Forest, Grand Ridge, Clearwater Forest
+}
+IIO_SCALE_FIX_DEFAULT = 8.0   # 32 B / 4 B. 실측 7.84~7.97 (참값을 아는 GPU 복사·RDMA 수신과 비교)
+IIO_SCALE_FIX_ENV = "GPUBASE_FABRIC_IIO_SCALE_FIX"
 
 # 관심 장치 클래스 (PCI class code 상위 바이트)
 CLASS_HINT = {
@@ -187,6 +209,52 @@ def sample_get(sample, p):
             return v
     return {"in": 0.0, "out": 0.0}
 
+@functools.lru_cache(maxsize=None)
+def _cpu_model(cpuinfo):
+    """/proc/cpuinfo 의 (vendor_id, cpu family, model). 읽지 못하면 None."""
+    text = _read(cpuinfo) or ""
+
+    def field(name):
+        m = re.search(rf"^{name}\s*:\s*(.+)$", text, re.M)
+        return m.group(1).strip() if m else None
+
+    try:
+        return field("vendor_id"), int(field("cpu family")), int(field("model"))
+    except (TypeError, ValueError):
+        return None
+
+@functools.lru_cache(maxsize=None)
+def _iio_scale_is_stale(sys_unc, cpuinfo, stack, direction, port):
+    """이 이벤트의 perf 값이 실제의 1/8 인가: 32바이트 단위 CPU 인데 커널이 4바이트 scale 을 알려 준다.
+    커널 수정이 단위를 정한 것은 bw_in 뿐이라 bw_out 은 건드리지 않는다."""
+    if direction != "bw_in":
+        return False
+    cpu = _cpu_model(cpuinfo)
+    if not cpu or cpu[0] != "GenuineIntel" or cpu[1] != 6 or cpu[2] not in IIO_32B_MODELS:
+        return False
+    scale = _read(f"{sys_unc}/uncore_iio_free_running_{stack}/events/{direction}_port{port}.scale")
+    try:
+        return abs(float(scale) / IIO_SCALE_4B - 1) < 1e-3
+    except (TypeError, ValueError):
+        return False
+
+def iio_scale_fix(stack, direction, port):
+    """perf 가 준 IIO free-running 값에 곱할 계수. 보정 대상이 아니면 1.0."""
+    if not _iio_scale_is_stale(SYS_UNC, PROC_CPUINFO, stack, direction, port):
+        return 1.0
+    return float(os.environ.get(IIO_SCALE_FIX_ENV, IIO_SCALE_FIX_DEFAULT))
+
+def iio_scale_note(paths):
+    """보정 대상 노드면 화면·로그에 붙일 한 줄, 아니면 빈 문자열."""
+    for st in sorted({p["stack"] for p in paths}):
+        for direction, port in sorted(_free_running_events(st)):
+            if _iio_scale_is_stale(SYS_UNC, PROC_CPUINFO, st, direction, port):
+                fix = iio_scale_fix(st, direction, port)
+                if fix == 1.0:
+                    return "IIO scale 보정 끔 (in 값이 실제의 1/8)"
+                return f"IIO scale 보정 ×{fix:g}"
+    return ""
+
 def iio_gbps(val, unit, interval):
     """perf 가 준 IIO free-running 값 → GB/s. perf 는 sysfs .scale/.unit 을 적용해
     보통 MiB 로 준다(단위가 MiB 가 아니면 바이트로 본다)."""
@@ -216,7 +284,8 @@ def iio_sample(rows, interval):
             continue
         n, direction = int(m.group(1)), m.group(2)
         d = res.setdefault((die, n), {"in": 0.0, "out": 0.0})   # (die,stack) 단위로 포트 합산
-        d["in" if direction == "bw_in" else "out"] += iio_gbps(val, unit, interval)
+        d["in" if direction == "bw_in" else "out"] += (
+            iio_gbps(val, unit, interval) * iio_scale_fix(n, direction, int(m.group(3))))
     return res
 
 def parse_iio_sample(out, interval):
@@ -303,6 +372,8 @@ def render_topo(paths, sample=None, upi=None):
     # GPU 와 RDMA NIC 이 같은 소켓에 있으면 GPUDirect RDMA 는 UPI 를 건너지 않는다
     note = "   ← GPUDirect RDMA GPU↔NIC 이 여기를 건넌다" if _gpu_rnic_cross_socket(paths) else ""
     tail = "" if sample else "   (구조만 — 대역폭은 --topo --once, perf 권한 필요)"
+    if sample and iio_scale_note(paths):
+        tail = f"   ({iio_scale_note(paths)})"
     print("# PCIe / UPI 토폴로지 + 사용률 오버레이" + tail + "\n")
     for i, nn in enumerate(numas):
         print(f"┌─ Socket / NUMA {nn}")
@@ -360,6 +431,8 @@ def main():
         print(f"# 발견된 PCIe 경로 {len(paths)}개 (root 불필요)\n")
         _fmt_table(paths, sample=None)
         print("\n# 대역폭 읽기: --once / --watch  (perf uncore 권한 필요)")
+        if iio_scale_note(paths):
+            print(f"# {iio_scale_note(paths)}")
         return
 
     if args.prometheus:
@@ -373,7 +446,8 @@ def main():
         while True:
             sample = sample_once(paths, args.interval)
             os.system("clear") if args.watch else None
-            print(f"# {time.strftime('%H:%M:%S')}  interval={args.interval}s")
+            note = iio_scale_note(paths)
+            print(f"# {time.strftime('%H:%M:%S')}  interval={args.interval}s" + (f"  {note}" if note else ""))
             _fmt_table(paths, sample)
             if csv_f:
                 ts = time.strftime("%Y-%m-%dT%H:%M:%S")

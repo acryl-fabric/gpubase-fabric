@@ -20,6 +20,7 @@ class FakeSysfs:
     - <root>/devices/pci0000:BB/<root port>/<endpoint>   (실제 장치 계층)
     - <root>/bus/pci/devices/<bdf> → 위 디렉터리로 가는 심볼릭 링크
     - <root>/devices/uncore_iio_N/dieM, uncore_iio_free_running_N/events/...
+    - <root>/proc/cpuinfo   (cpu() 를 부를 때만 생긴다)
     - <root>/class/infiniband/<dev>/ports/<port>/{state,hw_counters/...}, device/net/<netdev>
     """
 
@@ -58,8 +59,17 @@ class FakeSysfs:
         (self.pci / bdf).symlink_to(d)
         return d
 
-    def iio_stack(self, n, die, root_bus, ports=(0, 1, 2, 3), directions=("bw_in",)):
-        """uncore_iio_<n>/die<die> = 0000:<root_bus>, free-running 이벤트 파일 생성."""
+    def cpu(self, model, vendor="GenuineIntel", family=6):
+        """/proc/cpuinfo 의 첫 프로세서 항목(실제 파일과 같은 탭 구분 형식)."""
+        f = self.root / "proc" / "cpuinfo"
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(f"processor\t: 0\nvendor_id\t: {vendor}\ncpu family\t: {family}\n"
+                     f"model\t\t: {model}\nmodel name\t: Test CPU\nstepping\t: 6\n")
+
+    def iio_stack(self, n, die, root_bus, ports=(0, 1, 2, 3), directions=("bw_in",),
+                  scale="3.814697266e-6"):
+        """uncore_iio_<n>/die<die> = 0000:<root_bus>, free-running 이벤트 파일 생성.
+        scale 기본값은 4바이트 단위(2025-04 수정 전 커널이 알려 주는 값)."""
         d = self.devices / f"uncore_iio_{n}"
         d.mkdir(exist_ok=True)
         (d / f"die{die}").write_text(f"0000:{root_bus}\n")
@@ -68,7 +78,7 @@ class FakeSysfs:
         for direction in directions:
             for p in ports:
                 (ev / f"{direction}_port{p}").write_text(f"event=0xff,umask=0x{0x20 + p:x}\n")
-                (ev / f"{direction}_port{p}.scale").write_text("3.814697266e-06\n")
+                (ev / f"{direction}_port{p}.scale").write_text(f"{scale}\n")
                 (ev / f"{direction}_port{p}.unit").write_text("MiB\n")
 
     def uncore(self, name):
@@ -86,11 +96,24 @@ class FakeSysfs:
         return d
 
 
+@pytest.fixture(autouse=True)
+def no_host_sysfs(tmp_path, monkeypatch):
+    """모든 테스트를 실행 노드의 /sys, /proc 와 분리한다. 개발 서버에는 실제 IIO PMU 와 RDMA 장치가
+    있어서, 분리하지 않으면 노드에 따라 결과가 달라진다."""
+    none = tmp_path / "no-such-node"
+    monkeypatch.setattr(pcie_pathmon, "SYS_PCI", str(none / "pci"))
+    monkeypatch.setattr(pcie_pathmon, "SYS_UNC", str(none / "devices"))
+    monkeypatch.setattr(pcie_pathmon, "PROC_CPUINFO", str(none / "cpuinfo"))
+    monkeypatch.setattr(lib_spine, "SYS_IB", str(none / "infiniband"))
+    monkeypatch.delenv(pcie_pathmon.IIO_SCALE_FIX_ENV, raising=False)
+
+
 @pytest.fixture
 def sysfs(tmp_path, monkeypatch):
     fs = FakeSysfs(tmp_path / "sys")
     monkeypatch.setattr(pcie_pathmon, "SYS_PCI", str(fs.pci))
     monkeypatch.setattr(pcie_pathmon, "SYS_UNC", str(fs.devices))
+    monkeypatch.setattr(pcie_pathmon, "PROC_CPUINFO", str(fs.root / "proc" / "cpuinfo"))
     monkeypatch.setattr(lib_spine, "SYS_IB", str(fs.ib))
     monkeypatch.setattr(pcie_pathmon, "_lspci_name", lambda bdf: f"Device {bdf}")
     return fs

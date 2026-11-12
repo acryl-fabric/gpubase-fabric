@@ -96,6 +96,78 @@ def test_upi_bytes_per_flit_can_be_set_from_the_environment(sysfs, monkeypatch):
     assert pm._upi_sample(1.0) == pytest.approx(1000 * 8 / 1e9)
 
 
+# --------------------------------------------------------------------------- IIO scale 보정
+
+ICE_LAKE, SAPPHIRE_RAPIDS, SKYLAKE = 0x6A, 0x8F, 0x55
+SCALE_4B, SCALE_32B = "3.814697266e-6", "3.0517578125e-5"
+NIC_IN = "uncore_iio_free_running_0/bw_in_port2/"
+
+
+def test_stale_iio_scale_is_corrected_on_ice_lake(sysfs, perf_out):
+    """Ice Lake 의 bw_in 은 32바이트마다 오르는데 수정 전 커널은 4바이트 scale 을 알려 준다.
+    실측: RDMA 로 22.5 GB/s 를 받는 동안 perf 값은 2.83 GB/s(2699 MiB/s)였다."""
+    sysfs.cpu(ICE_LAKE)
+    sysfs.iio_stack(0, die=0, root_bus="16", scale=SCALE_4B)
+    s = pm.parse_iio_sample(perf_out((0, 2699, "MiB", NIC_IN)), 1.0)
+    assert s[(0, 0)]["in"] == pytest.approx(8 * 2699 * MIB / 1e9)
+    assert s[(0, 0)]["in"] == pytest.approx(22.5, rel=0.01)
+
+
+def test_fixed_kernel_scale_is_left_alone(sysfs, perf_out):
+    """수정된 커널은 32바이트 scale 을 알려 주고 perf 가 이미 맞는 값을 준다. 또 곱하면 8배가 된다."""
+    sysfs.cpu(ICE_LAKE)
+    sysfs.iio_stack(0, die=0, root_bus="16", scale=SCALE_32B)
+    s = pm.parse_iio_sample(perf_out((0, 21592, "MiB", NIC_IN)), 1.0)
+    assert s[(0, 0)]["in"] == pytest.approx(21592 * MIB / 1e9)
+
+
+@pytest.mark.parametrize("cpu", [
+    dict(model=SKYLAKE),                              # Skylake-SP 계열은 4바이트가 맞는 값이다
+    dict(model=ICE_LAKE, vendor="AuthenticAMD"),
+    dict(model=ICE_LAKE, family=19),
+    None,                                             # /proc/cpuinfo 를 읽지 못함
+])
+def test_four_byte_scale_is_not_corrected_on_other_cpus(sysfs, perf_out, cpu):
+    if cpu:
+        sysfs.cpu(**cpu)
+    sysfs.iio_stack(0, die=0, root_bus="16", scale=SCALE_4B)
+    s = pm.parse_iio_sample(perf_out((0, 1000, "MiB", NIC_IN)), 1.0)
+    assert s[(0, 0)]["in"] == pytest.approx(1000 * MIB / 1e9)
+
+
+def test_only_inbound_counters_are_corrected(sysfs, perf_out):
+    """수정 전 커널의 Sapphire Rapids 에는 bw_out 도 있지만, 단위가 정해진 것은 bw_in 뿐이다."""
+    sysfs.cpu(SAPPHIRE_RAPIDS)
+    sysfs.iio_stack(0, die=0, root_bus="16", directions=("bw_in", "bw_out"), scale=SCALE_4B)
+    s = pm.parse_iio_sample(perf_out((0, 100, "MiB", NIC_IN),
+                                     (0, 100, "MiB", "uncore_iio_free_running_0/bw_out_port2/")), 1.0)
+    assert s[(0, 0)]["in"] == pytest.approx(8 * 100 * MIB / 1e9)
+    assert s[(0, 0)]["out"] == pytest.approx(100 * MIB / 1e9)
+
+
+@pytest.mark.parametrize("env, factor, note", [
+    (None, 8.0, "IIO scale 보정 ×8"),
+    ("7.84", 7.84, "IIO scale 보정 ×7.84"),
+    ("1", 1.0, "IIO scale 보정 끔 (in 값이 실제의 1/8)"),
+])
+def test_correction_factor_can_be_changed_or_turned_off(sysfs, perf_out, monkeypatch, env, factor, note):
+    if env:
+        monkeypatch.setenv("GPUBASE_FABRIC_IIO_SCALE_FIX", env)
+    sysfs.cpu(ICE_LAKE)
+    sysfs.iio_stack(0, die=0, root_bus="16", scale=SCALE_4B)
+    sysfs.endpoint("0000:17:00.0", "0000:16:02.0", cls="0x020000")
+    s = pm.parse_iio_sample(perf_out((0, 1000, "MiB", NIC_IN)), 1.0)
+    assert s[(0, 0)]["in"] == pytest.approx(factor * 1000 * MIB / 1e9)
+    assert pm.iio_scale_note(pm.discover_paths()) == note
+
+
+def test_no_note_when_nothing_is_corrected(sysfs):
+    sysfs.cpu(SKYLAKE)
+    sysfs.iio_stack(0, die=0, root_bus="16", scale=SCALE_4B)
+    sysfs.endpoint("0000:17:00.0", "0000:16:02.0", cls="0x020000")
+    assert pm.iio_scale_note(pm.discover_paths()) == ""
+
+
 # --------------------------------------------------------------------------- 링크 용량
 
 @pytest.mark.parametrize("card, slot, width, expected", [

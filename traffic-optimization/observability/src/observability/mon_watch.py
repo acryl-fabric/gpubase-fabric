@@ -23,7 +23,7 @@ CSV 저장/사후 병합 없이 터미널에서 바로 본다(Ctrl-C 종료).
 """
 import argparse, os, re, subprocess, threading, time
 
-from .pcie_pathmon import discover_paths
+from .pcie_pathmon import discover_paths, iio_scale_note
 from .lib_spine import collect_row, resolve_rdma
 from .nvidia import dcgm_rates, gpu_bus_map
 
@@ -93,12 +93,12 @@ class DcgmStream(threading.Thread):
             self.err = "DCGM 데이터 없음 (nv-hostengine 실행 확인)"
 
 
-def render(mode, ts, paths, row, gpu, names):
+def render(mode, ts, paths, row, gpu, names, note=""):
     out = ["\033[2J\033[H"]   # 화면 클리어 + 홈
     out.append(f"── mon_watch  mode={mode}  {ts} ──   (Ctrl-C 종료)\n")
 
     if mode in ("perf", "all") and row is not None:
-        out.append("[perf+sysfs]")
+        out.append("[perf+sysfs]" + (f"  {note}" if note else ""))
         cap = {p["bdf"]: (p["cap_gbps"] or 0) for p in paths}
         for p in paths:
             bi = row.get(f"pcie.{p['label']}.{p['bdf']}.in", 0.0)
@@ -140,6 +140,7 @@ def main():
     paths = discover_paths() if args.mode in ("perf", "all") else []
     dev, netdev = resolve_rdma(args.dev, args.netdev) if args.mode in ("perf", "all") else ("", "")
     names = build_names(paths)
+    note = iio_scale_note(paths)
     gpu = None
     if args.mode in ("gpu", "all"):
         gpu = DcgmStream(args.ms); gpu.start()
@@ -153,7 +154,7 @@ def main():
                 time.sleep(args.interval)
                 ts = time.strftime("%H:%M:%S")
                 row = None
-            render(args.mode, ts, paths, row, gpu, names)
+            render(args.mode, ts, paths, row, gpu, names, note)
     except KeyboardInterrupt:
         print("\n종료.")
 

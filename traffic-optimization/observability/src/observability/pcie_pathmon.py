@@ -65,10 +65,16 @@ def _iio_stack_map():
     """{rootbus(hex2): (stack_index, die)} 를 uncore_iio_free_running_*/dieX 에서 구성.
     die 파일은 uncore_iio_<N> 에 있으므로 그쪽을 읽고 free_running_<N> 과 같은 N을 쓴다."""
     m = {}
-    for d in sorted(glob.glob(f"{SYS_UNC}/uncore_iio_[0-9]")):
-        n = int(re.search(r"uncore_iio_(\d+)", d).group(1))
-        for diefile in glob.glob(f"{d}/die[0-9]"):
-            die = int(re.search(r"die(\d+)", diefile).group(1))
+    for d in sorted(glob.glob(f"{SYS_UNC}/uncore_iio_*")):
+        mm = re.search(r"/uncore_iio_(\d+)$", d)      # uncore_iio_free_running_N 은 제외, 두 자리 번호 포함
+        if not mm:
+            continue
+        n = int(mm.group(1))
+        for diefile in glob.glob(f"{d}/die*"):
+            md = re.search(r"/die(\d+)$", diefile)
+            if not md:
+                continue
+            die = int(md.group(1))
             val = _read(diefile)  # 예: "0000:16"
             if val:
                 bus = val.split(":")[-1].lower()

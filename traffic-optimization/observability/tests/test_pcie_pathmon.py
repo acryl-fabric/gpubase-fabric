@@ -129,6 +129,21 @@ def test_iio_stack_map_maps_root_bus_to_stack_and_die(sysfs):
     assert pm._iio_stack_map() == {"30": (3, 0), "c9": (3, 1)}
 
 
+def test_iio_stacks_numbered_ten_and_above_are_mapped(sysfs):
+    """IIO stack 이 10개를 넘는 CPU 가 있다. 한 자리 번호만 찾으면 그 뒤의 장치가 통째로 빠진다."""
+    sysfs.iio_stack(1, die=0, root_bus="15")
+    sysfs.iio_stack(10, die=0, root_bus="80")
+    sysfs.iio_stack(11, die=1, root_bus="f0")
+    sysfs.endpoint("0000:81:00.0", "0000:80:01.0", cls="0x030200")
+    sysfs.endpoint("0000:f1:00.0", "0000:f0:02.0", cls="0x020000", numa=1)
+    assert pm._iio_stack_map() == {"15": (1, 0), "80": (10, 0), "f0": (11, 1)}
+    paths = {p["bdf"]: (p["stack"], p["die"], p["port"]) for p in pm.discover_paths()}
+    assert paths == {"0000:81:00.0": (10, 0, 1), "0000:f1:00.0": (11, 1, 2)}
+    assert pm._perf_events(pm.discover_paths()) == (
+        [f"uncore_iio_free_running_10/bw_in_port{p}/" for p in range(4)]
+        + [f"uncore_iio_free_running_11/bw_in_port{p}/" for p in range(4)])
+
+
 def test_discover_paths_on_dual_socket_node(sysfs):
     _dual_socket(sysfs)
     sysfs.iio_stack(5, die=1, root_bus="e2")

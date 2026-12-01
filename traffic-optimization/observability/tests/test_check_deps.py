@@ -8,9 +8,11 @@
 """scripts/check_deps.sh: 가짜 PATH 와 가짜 /proc·/sys 로 실행한다."""
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 
 import pytest
 
@@ -114,3 +116,22 @@ def test_missing_channels_do_not_fail_the_check(node):
     for name in ("IIO PMU", "IMC PMU", "UPI PMU", "RDMA 카운터", "ethtool"):
         assert "-" in _line(out, name).split(name)[0]
     assert "채널 0/" in out or "채널 1/" in out     # prometheus_client 는 설치 여부에 따라 다르다
+
+
+def _width(text):
+    """터미널 화면 폭: 한글처럼 넓은 글자는 2칸."""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def test_descriptions_line_up_when_names_are_korean(node):
+    """이름 칸은 화면 폭으로 채운다. 바이트로 채우면 한글 이름(1글자 3바이트, 2칸) 줄의 설명이 앞으로 밀린다."""
+    rc, out = node.run()
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    starts = {}
+    for name, desc in (("perf ", "uncore 카운터"), ("perf 권한", "시스템 전체 이벤트"),
+                       ("DCGM 호스트 엔진", "dcgmi 가 nv-hostengine"), ("IIO PMU", "PCIe 경로별"),
+                       ("RDMA 카운터", "RNIC 의")):
+        line = _line(plain, name)
+        starts[name] = _width(line[:line.index(desc)])
+    assert len(set(starts.values())) == 1, starts
+

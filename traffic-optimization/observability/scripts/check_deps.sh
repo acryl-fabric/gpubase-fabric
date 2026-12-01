@@ -27,20 +27,37 @@ fi
 
 req_ok=0; req_miss=0; ch_ok=0; ch_miss=0
 
+# 이름 칸을 화면 폭 18칸으로 채운다. printf 의 %-18s 는 바이트로 세서, 한글(1글자 3바이트,
+# 화면 2칸)이 든 이름 줄은 설명이 앞으로 밀린다. 바이트 값으로 글자의 폭을 센다(locale 무관).
+pad() { # pad <변수 이름> <글자열> <칸>
+  local LC_ALL=C s=$2 w=0 i b
+  for ((i = 0; i < ${#s}; i++)); do
+    printf -v b '%d' "'${s:i:1}"
+    ((b < 0)) && b=$((b + 256))
+    if ((b < 0x80)); then w=$((w + 1))        # ASCII
+    elif ((b >= 0xE0)); then w=$((w + 2))     # 3·4바이트 글자의 첫 바이트(한글 등 넓은 글자)
+    elif ((b >= 0xC0)); then w=$((w + 1))     # 2바이트 글자의 첫 바이트
+    fi                                        # 이어지는 바이트(0x80~0xBF)는 폭이 없다
+  done
+  printf -v "$1" '%s%*s' "$s" $(($3 > w ? $3 - w : 0)) ''
+}
+
 need() { # need <이름> <검사 명령> <용도> <없을 때 할 일>
+  local name; pad name "$1" 18
   if eval "$2" >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m %-18s %s\n' "$1" "$3"; req_ok=$((req_ok+1))
+    printf '  \033[32m✓\033[0m %s %s\n' "$name" "$3"; req_ok=$((req_ok+1))
   else
-    printf '  \033[31m✗\033[0m %-18s %s\n' "$1" "$3"
+    printf '  \033[31m✗\033[0m %s %s\n' "$name" "$3"
     printf '      %s\n' "$4"; req_miss=$((req_miss+1))
   fi
 }
 
 channel() { # channel <이름> <검사 명령> <수집하는 것> <없을 때 빠지는 것>
+  local name; pad name "$1" 18
   if eval "$2" >/dev/null 2>&1; then
-    printf '  \033[32m✓\033[0m %-18s %s\n' "$1" "$3"; ch_ok=$((ch_ok+1))
+    printf '  \033[32m✓\033[0m %s %s\n' "$name" "$3"; ch_ok=$((ch_ok+1))
   else
-    printf '  \033[33m-\033[0m %-18s %s\n' "$1" "$3"
+    printf '  \033[33m-\033[0m %s %s\n' "$name" "$3"
     printf '      %s\n' "$4"; ch_miss=$((ch_miss+1))
   fi
 }

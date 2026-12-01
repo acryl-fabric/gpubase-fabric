@@ -100,7 +100,7 @@ scripts/check_deps.sh
 .venv/bin/python -m observability.mon_watch --mode all
 ```
 
-Prometheus로 내보내려면 `prometheus_client`를 설치한 뒤 포트를 준다. 지표는 `gpubase_fabric_pcie_path_bw_in_gbps`, `gpubase_fabric_pcie_path_bw_out_gbps`(라벨 `label`, `bdf`), `gpubase_fabric_pcie_path_util_pct`(라벨 `label`, `bdf`, `dir`)이고 장치 경로마다 한 계열이다. 서버는 모든 인터페이스에서 열린다.
+Prometheus로 내보내려면 `prometheus_client`를 설치한 뒤 포트를 준다. 지표는 `gpubase_fabric_pcie_path_bw_in_gbps`, `gpubase_fabric_pcie_path_bw_out_gbps`(라벨 `label`, `bdf`), `gpubase_fabric_pcie_path_util_pct`(라벨 `label`, `bdf`, `dir`)이고 장치 경로마다 한 계열이다. 서버는 인증이 없어서 기본으로 이 노드 안(`127.0.0.1`)에서만 열린다. 다른 노드의 Prometheus가 가져가게 하려면 `--prometheus-addr 0.0.0.0`처럼 주소를 주고, 방화벽으로 접근 범위를 제한한다.
 
 ```bash
 .venv/bin/python -m pip install -e '.[prometheus]'

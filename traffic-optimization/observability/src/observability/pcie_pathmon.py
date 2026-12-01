@@ -410,6 +410,8 @@ def main():
     ap.add_argument("--csv", metavar="FILE", help="CSV append 로그")
     ap.add_argument("--prometheus", type=int, metavar="PORT",
                     help="Prometheus exporter 로 노출 (경량 어댑터)")
+    ap.add_argument("--prometheus-addr", default="127.0.0.1", metavar="ADDR",
+                    help="exporter 를 열 주소 (기본 127.0.0.1: 이 노드 안에서만. 밖에서 가져가려면 0.0.0.0)")
     args = ap.parse_args()
 
     paths = discover_paths()
@@ -437,7 +439,7 @@ def main():
         return
 
     if args.prometheus:
-        _serve_prometheus(paths, args.prometheus, args.interval)
+        _serve_prometheus(paths, args.prometheus, args.interval, args.prometheus_addr)
         return
 
     csv_f = open(args.csv, "a") if args.csv else None
@@ -466,7 +468,8 @@ def main():
         if csv_f:
             csv_f.close()
 
-def _serve_prometheus(paths, port, interval):
+def _serve_prometheus(paths, port, interval, addr="127.0.0.1"):
+    """exporter 는 인증이 없으므로 기본은 이 노드 안(127.0.0.1)에서만 연다."""
     try:
         from prometheus_client import start_http_server, Gauge
     except ImportError:
@@ -475,8 +478,8 @@ def _serve_prometheus(paths, port, interval):
     g_in = Gauge("gpubase_fabric_pcie_path_bw_in_gbps", "PCIe path inbound GB/s", ["label", "bdf"])
     g_out = Gauge("gpubase_fabric_pcie_path_bw_out_gbps", "PCIe path outbound GB/s", ["label", "bdf"])
     g_ut = Gauge("gpubase_fabric_pcie_path_util_pct", "PCIe path utilization %", ["label", "bdf", "dir"])
-    start_http_server(port)
-    print(f"# exporter on :{port}/metrics  interval={interval}s")
+    start_http_server(port, addr=addr)
+    print(f"# exporter on {addr}:{port}/metrics  interval={interval}s")
     while True:
         sample = sample_once(paths, interval)
         for p in paths:

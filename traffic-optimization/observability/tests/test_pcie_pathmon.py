@@ -299,3 +299,51 @@ def test_topology_view_prints_the_whole_device_name(sysfs, capsys):
     paths[0]["name"] = "Mellanox Technologies MT28908 Family [ConnectX-6]"
     pm.render_topo(paths)
     assert "└ Mellanox Technologies MT28908 Family [ConnectX-6]\n" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- Prometheus
+
+def _paths_for_exporter(monkeypatch):
+    monkeypatch.setattr(pm, "discover_paths", lambda: [dict(label="NVMe", bdf="0000:98:00.0", numa="1",
+                                                            stack=0, die=1, port=4, cap_gbps=3.94, name="")])
+
+
+def test_prometheus_exporter_listens_on_localhost_unless_asked(monkeypatch):
+    """인증이 없는 exporter 라 기본은 이 노드 안에서만 연다. 밖으로 열려면 주소를 준다."""
+    _paths_for_exporter(monkeypatch)
+    got = []
+    monkeypatch.setattr(pm, "_serve_prometheus", lambda paths, port, interval, addr: got.append((port, addr)))
+    monkeypatch.setattr("sys.argv", ["pcie_pathmon", "--prometheus", "9105"])
+    pm.main()
+    monkeypatch.setattr("sys.argv", ["pcie_pathmon", "--prometheus", "9105", "--prometheus-addr", "0.0.0.0"])
+    pm.main()
+    assert got == [(9105, "127.0.0.1"), (9105, "0.0.0.0")]
+
+
+def test_prometheus_exporter_binds_the_given_address(monkeypatch, capsys):
+    """주소는 prometheus_client 의 start_http_server 까지 그대로 간다."""
+    import sys
+    import types
+
+    class Stop(Exception):
+        pass
+
+    bound = []
+    fake = types.ModuleType("prometheus_client")
+    fake.start_http_server = lambda port, addr="0.0.0.0": bound.append((port, addr))
+
+    class Gauge:
+        def __init__(self, *a, **k):
+            pass
+
+    fake.Gauge = Gauge
+    monkeypatch.setitem(sys.modules, "prometheus_client", fake)
+
+    def stop(paths, interval):
+        raise Stop
+
+    monkeypatch.setattr(pm, "sample_once", stop)
+    with pytest.raises(Stop):
+        pm._serve_prometheus([], 9105, 1.0)
+    assert bound == [(9105, "127.0.0.1")]
+    assert "127.0.0.1:9105" in capsys.readouterr().out

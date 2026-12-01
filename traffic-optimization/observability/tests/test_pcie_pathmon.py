@@ -77,8 +77,12 @@ def test_sample_once_raises_when_perf_is_denied(monkeypatch):
     monkeypatch.setattr(pm, "_perf_stat", lambda events, interval, per_socket=True:
                         "Error:\nAccess to performance monitoring and observability operations "
                         "is limited.\nperf_event_paranoid setting is 4\n")
-    with pytest.raises(RuntimeError, match="perf_event_paranoid"):
+    with pytest.raises(RuntimeError, match="perf_event_paranoid") as e:
         pm.sample_once([], 0.1)
+    hint = str(e.value)
+    # 필요한 권한만 안내한다: cap_sys_ptrace 는 다른 프로세스의 메모리까지 읽게 한다
+    assert "cap_perfmon+ep" in hint and "ptrace" not in hint
+    assert hint.index("cap_perfmon") < hint.index("perf_event_paranoid=-1")    # 범위가 좁은 쪽을 먼저
 
 
 def test_parse_upi_multiplies_flits_by_bytes_per_flit():

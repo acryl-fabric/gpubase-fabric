@@ -303,8 +303,9 @@ def sample_once(paths, interval=1.0):
     if _perf_denied(out):
         raise RuntimeError(
             "perf uncore 접근 거부. 다음 중 하나 필요:\n"
-            "  sudo sysctl kernel.perf_event_paranoid=-1\n"
-            "  또는  sudo setcap cap_perfmon,cap_sys_ptrace+ep $(command -v perf)")
+            "  sudo setcap cap_perfmon+ep <perf 실행 파일>   (Ubuntu: /usr/lib/linux-tools/$(uname -r)/perf.\n"
+            "      PATH 의 perf 가 셸 스크립트이면 거기에 주는 권한은 효과가 없다)\n"
+            "  또는  sudo sysctl kernel.perf_event_paranoid=-1   (노드의 모든 사용자에게 적용된다)")
     return parse_iio_sample(out, interval)
 
 def _fmt_table(paths, sample):

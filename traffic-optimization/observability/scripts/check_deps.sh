@@ -80,7 +80,7 @@ need "Python >= 3.10"  "python_ok"               "패키지 실행 ($PY)" \
 need "perf"            "command -v perf"         "uncore 카운터(PCIe 경로, 메모리, UPI) 읽기" \
      "apt install linux-tools-\$(uname -r) (배포판의 perf 패키지)"
 need "perf 권한"       "perf_allowed"            "시스템 전체 이벤트를 열 수 있는 권한" \
-     "sudo sysctl kernel.perf_event_paranoid=-1, 또는 perf 실행 파일에 CAP_PERFMON 부여"
+     "perf 실행 파일(Ubuntu: /usr/lib/linux-tools/\$(uname -r)/perf)에 sudo setcap cap_perfmon+ep, 또는 sudo sysctl kernel.perf_event_paranoid=-1(모든 사용자에게 적용)"
 need "lspci"           "command -v lspci"        "장치 이름" \
      "apt install pciutils"
 need "nvidia-smi"      "command -v nvidia-smi"   "GPU 목록과 PCI 버스 주소" \

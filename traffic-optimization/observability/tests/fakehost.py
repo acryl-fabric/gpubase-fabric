@@ -86,6 +86,17 @@ class FakeHost:
             irq.mkdir(parents=True, exist_ok=True)
             (irq / "effective_affinity_list").write_text(f"{cpus}\n")
 
+    def block_stat(self, ns, read_sectors=0, write_sectors=0):
+        d = self.sys / "block" / ns
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "stat").write_text(f"    10 0 {read_sectors} 5 20 0 {write_sectors} 7 0 12 12 0 0 0 0 0 0\n")
+
+    def netdev_stats(self, name, rx=0, tx=0):
+        d = self.sys / "class" / "net" / name / "statistics"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "rx_bytes").write_text(f"{rx}\n")
+        (d / "tx_bytes").write_text(f"{tx}\n")
+
     # 자주 쓰는 모양 ------------------------------------------------------------------------
     def bridge(self, bdf, parent, gen=4, width=16, numa=-1):
         return self.func(bdf, parent, 0x060400, vendor=0x8086, device=0x347A, numa=numa, gen=gen, width=width)

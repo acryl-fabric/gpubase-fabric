@@ -37,9 +37,11 @@ def render(collector, row):
         for name, ymax, unit, series in charts:
             vals = []
             for sname, col, _ in series:
-                v = row.get(col)
-                if v is not None and cols[col].get("kind") == "increment":
-                    g = cols[col]["group"]
+                group_cols = col if isinstance(col, list) else [col]     # pause 는 방향별 합
+                vs = [row.get(c) for c in group_cols]
+                v = sum(vs) if all(x is not None for x in vs) else None
+                if v is not None and cols[group_cols[0]].get("kind") == "increment":
+                    g = cols[group_cols[0]]["group"]
                     a, b = row.get(f"win.{g}.start_ms"), row.get(f"win.{g}.end_ms")
                     v = v / ((b - a) / 1000) if a is not None and b and b > a else None
                 vals.append((sname, v))

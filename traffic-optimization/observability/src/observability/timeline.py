@@ -78,16 +78,17 @@ def strips(topo, columns):
             nb = _series(columns, lambda c: c["target"] in nets and c["metric"] in ("rx", "tx", "rx_phy", "tx_phy"))
             if nb:
                 charts.append(("netdev·포트 바이트 (추정)", cap, "GB/s", [(c["metric"], col, c["metric"].startswith("tx")) for col, c in nb]))
-            ev = _series(columns, lambda c: (c["target"] in nets and c["channel"] == "pause" and c["dims"].get("measure") == "frames")
-                         or (c["target"] in ports and c["metric"] in ("cnp_sent", "cnp_handled")))
+            ev = _pause_series(columns, nets) + [(c["metric"], [col], False) for col, c in
+                                                 _series(columns, lambda c: c["target"] in ports and c["metric"] in ("cnp_sent", "cnp_handled"))]
             if ev:
-                charts.append(("pause·CNP (초당)", None, "/s", [(c["metric"].replace("_frames", ""), col, False) for col, c in ev]))
+                charts.append(("pause·CNP (초당)", None, "/s", ev))
         if charts:
             refs = " ".join([r.split(":", 1)[1] for r in (d.get("netdevs") or []) + (d.get("rdma_ports") or [])]
                             + (d.get("block_devices") or []))
             name = (d.get("gpu") or {}).get("name") or d.get("model") or ""
+            sub = (refs + "  " + name).strip()
             out.append((f"{ {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]} {d['id'][5:]}",
-                        (refs + "  " + name)[:44].strip(), kind, charts))
+                        sub if len(sub) <= 26 else sub[:25] + "…", kind, charts))
     psi = _series(columns, lambda c: c["target"] == "node" and c["metric"].startswith("psi_") and c["metric"].endswith("_some"))
     if psi:
         out.append(("노드 압박 (PSI)", "멈춘 시간 비율", "node", [("some", None, "%", [(c["metric"][4:-5], col, False) for col, c in psi])]))
@@ -95,6 +96,21 @@ def strips(topo, columns):
     if remote:
         out.append(("NUMA 원격 할당", "다른 노드에 놓인 페이지(초당)", "node",
                     [("other_node", None, "/s", [(c["target"].replace(":", " "), col, False) for col, c in remote])]))
+    return out
+
+
+def _pause_series(columns, nets):
+    """pause 는 화면에서 방향별 합 하나로 줄인다(CSV 에는 원본이 그대로 있다).
+    PHY 의 모든 제어 프레임(priority=all)이 있으면 그것을, 없으면 xoff·pause 프레임(전역+우선순위)을 더한다.
+    xon 은 '다시 보내라'는 프레임이라 더하지 않는다."""
+    out = []
+    for direction in ("rx", "tx"):
+        cs = _series(columns, lambda c: c["target"] in nets and c["channel"] == "pause"
+                     and c["dims"].get("measure") == "frames" and c["dims"].get("direction") == direction)
+        allp = [col for col, c in cs if c["dims"].get("priority") == "all"]
+        cols = allp or [col for col, c in cs if c["dims"].get("xon_xoff", "xoff") == "xoff"]
+        if cols:
+            out.append((f"{direction} pause", cols, False))
     return out
 
 
@@ -116,11 +132,13 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
          f"<line class='grid' x1='{LABEL_W}' x2='{LABEL_W + PLOT_W}' y1='{y0 + 4 + h / 2:.1f}' y2='{y0 + 4 + h / 2:.1f}'></line>"]
     data = []
     for name, col, dashed in series:
+        cols = col if isinstance(col, list) else [col]
         pts = []
         for r in rows:
-            v = _num(r.get(col))
-            if v is not None and per_window and col in per_window:
-                w = per_window[col](r)
+            vs = [_num(r.get(c)) for c in cols]
+            v = sum(vs) if vs and all(x is not None for x in vs) else None
+            if v is not None and per_window and cols[0] in per_window:
+                w = per_window[cols[0]](r)
                 v = v / w if w else None
             pts.append((r["_t"], v))
         data.append((name, col, dashed, pts))

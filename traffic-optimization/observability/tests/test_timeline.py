@@ -50,7 +50,8 @@ def test_live_page_refreshes_and_has_no_unquoted_self_closing_attributes(host, t
 
 def test_increments_are_drawn_per_second_of_their_own_window():
     cols = [{"col": "p", "role": "value", "kind": "increment", "group": "ethtool", "channel": "pause",
-             "target": "netdev:x", "metric": "rx_global_pause_frames", "dims": {"measure": "frames"}}]
+             "target": "netdev:x", "metric": "rx_global_pause_frames",
+             "dims": {"measure": "frames", "direction": "rx", "priority": "global"}}]
     rows = [{"tick_ms": "5000", "win.ethtool.start_ms": "0", "win.ethtool.end_ms": "5000", "p": "50"}]
     topo = {"devices": [{"id": "0000:17:00.0", "kind": "nic", "rdma": False, "physfn": None, "link": None,
                          "netdevs": ["netdev:x"], "rdma_ports": [], "block_devices": []}], "links": []}
@@ -60,3 +61,16 @@ def test_increments_are_drawn_per_second_of_their_own_window():
 
 def test_no_rows_yet():
     assert "아직 수집된 줄이 없다" in timeline.timeline_svg({"devices": [], "links": []}, [], [])
+
+
+def test_pause_is_one_series_per_direction_without_double_counting():
+    def col(name, prio, xx=None, direction="rx"):
+        dims = {"measure": "frames", "direction": direction, "priority": prio}
+        if xx:
+            dims["xon_xoff"] = xx
+        return {"col": name, "role": "value", "kind": "increment", "group": "ethtool", "channel": "pause",
+                "target": "netdev:x", "metric": name, "dims": dims}
+    mlx5 = [col("all", "all"), col("global", "global"), col("tx_all", "all", direction="tx")]
+    assert timeline._pause_series(mlx5, {"netdev:x"}) == [("rx pause", ["all"], False), ("tx pause", ["tx_all"], False)]
+    ixgbe = [col("g_xon", "global", "xon"), col("g_xoff", "global", "xoff"), col("p3_xoff", "3", "xoff")]
+    assert timeline._pause_series(ixgbe, {"netdev:x"}) == [("rx pause", ["g_xoff", "p3_xoff"], False)]

@@ -139,3 +139,16 @@ def test_irq_affinity_counts_irqs_set_to_a_remote_numa_node(tmp_path):
 @pytest.mark.parametrize("text,expected", [("0-3,8", {0, 1, 2, 3, 8}), ("", set()), ("x", set())])
 def test_parse_cpulist(text, expected):
     assert te.parse_cpulist(text) == expected
+
+
+# 두 번째 시험 노드의 실제 `nvidia-smi topo -m`(GPU 가 RNIC 과 다른 소켓에 있다)
+TOPO_M_RECORDED = ("\t\x1b[4mGPU0\tNIC0\tNIC1\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\x1b[0m\n"
+                   "GPU0\t X \tSYS\tSYS\t32-63,96-127\t1\t\tN/A\n"
+                   "NIC0\tSYS\t X \tPIX\t\t\t\t\nNIC1\tSYS\tPIX\t X \t\t\t\t\n\nLegend:\n\n  X    = Self\n"
+                   "\nNIC Legend:\n\n  NIC0: mlx5_0\n  NIC1: mlx5_1\n\n")
+
+
+def test_recorded_topo_m_with_gpu_and_nic_on_different_sockets():
+    rel, nic = te.parse_topo_m(TOPO_M_RECORDED)
+    assert rel[("GPU0", "NIC0")] == "SYS" and rel[("NIC0", "NIC1")] == "PIX"
+    assert nic == {"NIC0": "mlx5_0", "NIC1": "mlx5_1"}

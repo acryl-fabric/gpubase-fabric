@@ -252,3 +252,30 @@ def test_real_process_is_reaped_on_stop(topo_env, tmp_path):
     ch.stop()
     assert started[0].poll() is not None
     assert all(not th.is_alive() for th in ch.threads)
+
+
+# 두 번째 시험 노드에서 녹화한 실제 출력(UUID 는 가렸다). GPU 가 하나이고 NvSwitch·CPU 표가 뒤에 붙는다.
+DISCOVERY_RECORDED = """\
+1 GPU found.
++--------+----------------------------------------------------------------------+
+| GPU ID | Device Information                                                   |
++--------+----------------------------------------------------------------------+
+| 0      | Name: NVIDIA RTX A6000                                               |
+|        | PCI Bus ID: 00000000:CA:00.0                                         |
+|        | Device UUID: GPU-<UUID>                |
++--------+----------------------------------------------------------------------+
+0 NvSwitches found.
++-----------+
+| Switch ID |
++-----------+
++-----------+
+0 CPUs found.
++--------+----------------------------------------------------------------------+
+| CPU ID | Device Information                                                   |
++--------+----------------------------------------------------------------------+
++--------+----------------------------------------------------------------------+
+"""
+
+
+def test_recorded_discovery_output():
+    assert g.parse_discovery(DISCOVERY_RECORDED) == {0: "00000000:CA:00.0"}

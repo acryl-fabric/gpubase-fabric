@@ -5,9 +5,14 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""출력 파일 쓰기. 읽는 쪽이 반쯤 쓴 파일을 보지 않도록 임시 파일에 쓰고 이름을 바꾼다."""
+"""출력 파일 쓰기와 열 사전.
+
+파일은 임시 이름에 쓰고 이름을 바꿔, 읽는 쪽이 반쯤 쓴 파일을 보지 않게 한다.
+열 이름은 사람용이다. 기계는 열 사전(run.json 의 columns)으로 대상·지표·단위·창을 찾는다.
+"""
 import json
 import os
+import re
 import tempfile
 
 
@@ -31,3 +36,53 @@ def write_atomic(path, text):
 
 def dumps(obj):
     return json.dumps(obj, ensure_ascii=False, indent=1, sort_keys=False) + "\n"
+
+
+# --------------------------------------------------------------------------- 열 사전
+
+FIXED = (("tick_ms", "int", "예정 격자점(UTC epoch ms). merge 의 키"),
+         ("t_end", "str", "사람용 UTC 시각(ISO 8601)"),
+         ("skipped_ticks", "int", "이번 패스 전에 건너뛴 격자점 수"),
+         ("window_ok", "int", "읽기 시작이 격자점보다 간격의 20% 넘게 늦으면 0"),
+         ("read_ms", "float", "이번 패스 전체 읽기 시간"))
+
+
+def target_key(target):
+    return re.sub(r"[:./]", "_", target)
+
+
+class ColumnSet:
+    """필드 → 열 이름(유일), 그리고 series.csv 의 열 순서와 열 사전."""
+
+    def __init__(self, fields, groups):
+        self.groups = list(groups)
+        order = {g: i for i, g in enumerate(self.groups)}
+        self.fields = sorted(fields, key=lambda f: (order[f.group], f.channel, f.target, f.metric))
+        seen = {}
+        for f in self.fields:
+            base = f"{f.channel}__{target_key(f.target)}__{f.metric}_{f.unit}"
+            n = seen.get(base, 0) + 1
+            seen[base] = n
+            f.col = base if n == 1 else f"{base}~{n}"
+
+    def header(self):
+        cols = [c for c, _, _ in FIXED]
+        for g in self.groups:
+            cols += [f"win.{g}.start_ms", f"win.{g}.end_ms", f"status.{g}", f"fail.{g}"]
+        cols += [f.col for f in self.fields]
+        return cols
+
+    def dictionary(self):
+        out = [{"col": c, "role": "time", "type": t, "meaning": m} for c, t, m in FIXED]
+        for g in self.groups:
+            out += [{"col": f"win.{g}.start_ms", "role": "window", "type": "int", "group": g},
+                    {"col": f"win.{g}.end_ms", "role": "window", "type": "int", "group": g},
+                    {"col": f"status.{g}", "role": "status", "type": "str", "group": g},
+                    {"col": f"fail.{g}", "role": "fail", "type": "str", "group": g}]
+        for f in self.fields:
+            d = {"col": f.col, "role": "value", "type": "float", "channel": f.channel, "group": f.group,
+                 "window": f.group, "target": f.target, "topo_ref": f.topo_ref, "metric": f.metric, "unit": f.unit,
+                 "kind": f.kind, "scope": f.scope, "direction": f.direction, "dims": f.dims, "source": f.source,
+                 "verified": f.verified}
+            out.append(d)
+        return out

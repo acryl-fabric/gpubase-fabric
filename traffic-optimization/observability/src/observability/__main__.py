@@ -111,7 +111,7 @@ def parser():
                    help="always: 상시(기본 1 s, 가벼운 항목) | profile: 작업 프로파일(기본 0.1 s, 항목 많이)")
     c.add_argument("-i", "--interval", type=float, metavar="SEC", help="간격(초, 0.01 이상). 기본은 모드에 따른다")
     c.add_argument("--duration", type=float, metavar="SEC", help="이 시간만큼 모으고 끝낸다(없으면 Ctrl-C 까지)")
-    c.add_argument("--channels", metavar="LIST", help="쓸 채널(쉼표). 기본은 전부: link,rnic,pause,kernel,memory,gpu")
+    c.add_argument("--channels", metavar="LIST", help="쓸 채널(쉼표). 기본은 전부: link,rnic,pause,kernel,memory,mbm,gpu")
     c.add_argument("--no-tools", action="store_true", help="토폴로지 덧붙이기에서 lspci·nvidia-smi 를 부르지 않는다")
     c.add_argument("--node", help="run.json 에 적을 노드 이름(기본 호스트 이름)")
     c.add_argument("--html", metavar="FILE", help="모니터링 페이지(위 토폴로지·용량, 아래 최근 타임라인)를 주기적으로 다시 쓴다")

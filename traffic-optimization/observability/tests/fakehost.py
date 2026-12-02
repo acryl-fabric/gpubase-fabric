@@ -104,6 +104,27 @@ class FakeHost:
                 "cas_count_write": ("event=0x04,umask=0x30", "6.103515625e-5", "MiB")})
         return self
 
+    def resctrl(self, domains=None, features="llc_occupancy\nmbm_total_bytes\nmbm_local_bytes", group=""):
+        """/sys/fs/resctrl: info/L3_MON/mon_features, <group>/mon_data/mon_L3_XX/{mbm_total_bytes,mbm_local_bytes}.
+        domains = {L3 id: (total, local)}. 값에 문자열(Unavailable)도 넣을 수 있다. L3 id N 은 NUMA N 의 첫 CPU 에 둔다."""
+        r = self.sys / "fs" / "resctrl"
+        (r / "info" / "L3_MON").mkdir(parents=True, exist_ok=True)
+        (r / "info" / "L3_MON" / "mon_features").write_text(features + "\n")
+        (r / "mon_groups").mkdir(exist_ok=True)
+        base = r / group if group else r
+        for i, (total, local) in (domains or {}).items():
+            d = base / "mon_data" / f"mon_L3_{i:02d}"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "mbm_total_bytes").write_text(f"{total}\n")
+            (d / "mbm_local_bytes").write_text(f"{local}\n")
+            node = self.sys / "devices" / "system" / "node" / f"node{i}" / "cpulist"
+            if node.exists():
+                first = int(node.read_text().split(",")[0].split("-")[0])
+                c = self.sys / "devices" / "system" / "cpu" / f"cpu{first}" / "cache" / "index3"
+                c.mkdir(parents=True, exist_ok=True)
+                (c / "id").write_text(f"{i}\n")
+        return self
+
     def irqs(self, bdf, affinity):
         """장치의 MSI 인터럽트와 처리 CPU 설정. affinity: {IRQ 번호: "CPU 목록"}."""
         d = self.paths[bdf] / "msi_irqs"

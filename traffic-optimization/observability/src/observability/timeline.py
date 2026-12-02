@@ -93,16 +93,24 @@ def strips(topo, columns):
             out.append((f"{ {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]} {d['id'][5:]}",
                         sub if len(sub) <= 26 else sub[:25] + "…", kind, charts))
     numa_of = {s["id"]: s.get("numa") or [] for s in topo.get("sockets") or []}
-    sockets = sorted({c["target"] for c in columns if c.get("channel") == "memory" and c.get("role") == "value"},
+    sockets = sorted({c["target"] for c in columns if c.get("channel") in ("memory", "mbm") and c.get("role") == "value"},
                      key=lambda t: (len(t), t))
     for s in sockets:
+        charts = []
         dram = _series(columns, lambda c: c["target"] == s and c["metric"] in ("dram_read", "dram_write"))
-        if dram:
+        if dram:          # 메모리 컨트롤러: DRAM 전부(장치 DMA 포함)
+            charts.append(("DRAM 읽기·쓰기", "shared:memory", "GB/s",
+                           [("읽기" if c["metric"] == "dram_read" else "쓰기", col, c["metric"] == "dram_write")
+                            for col, c in dram]))
+        mbm = _series(columns, lambda c: c["target"] == s and c["metric"] in ("mbm_total", "mbm_local"))
+        if mbm:           # resctrl MBM: 이 소켓 코어가 보낸 것, local 아래 틈 = 원격
+            charts.append(("코어 트래픽 (MBM)", "shared:memory", "GB/s",
+                           [("전체" if c["metric"] == "mbm_total" else "로컬", col, c["metric"] == "mbm_local")
+                            for col, c in mbm]))
+        if charts:
             nodes = ", ".join(n.replace(":", " ").upper() for n in numa_of.get(s, []))
-            out.append((f"메모리 소켓 {s.split(':')[1]}", (nodes + " · " if nodes else "") + "프로세스 구분 없음", "memory",
-                        [("DRAM 읽기·쓰기", "shared:memory", "GB/s",
-                          [("읽기" if c["metric"] == "dram_read" else "쓰기", col, c["metric"] == "dram_write")
-                           for col, c in dram])]))
+            title = f"메모리 소켓 {s.split(':')[1]}" if s.startswith("socket:") else f"메모리 {s}"
+            out.append((title, (nodes + " · " if nodes else "") + "프로세스 구분 없음", "memory", charts))
     psi = _series(columns, lambda c: c["target"] == "node" and c["metric"].startswith("psi_") and c["metric"].endswith("_some"))
     if psi:
         out.append(("노드 압박 (PSI)", "멈춘 시간 비율", "node", [("some", None, "%", [(c["metric"][4:-5], col, False) for col, c in psi])]))

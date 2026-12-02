@@ -1,0 +1,144 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""NIC 드라이버 통계에서 흐름 제어(pause·PFC)와 (프로파일에서) 물리 포트 바이트.
+
+`ethtool -S` 와 같은 값을 ioctl 로 읽는다(HostEnv.ethtool_stats). 드라이버마다 이름이 달라 표로
+정규화한다: 방향(rx/tx), 범위(전역 global / 우선순위 N / PHY 의 모든 제어 프레임 all), 종류(frames /
+transitions / events), xon·xoff. 표에 없는 이름은 버린다. 지속시간(*_pause_duration)은 단위를 실측으로
+확인하기 전까지 내지 않는다. mlx5 행은 드라이버 문서와 개발 노드의 이름으로, ixgbe·igc 행은 녹화한
+이름으로만 맞췄다(미검증).
+
+인터페이스마다 따로 스레드에서 읽고 틱 공통 마감(deadline_s)을 둔다. 마감을 넘긴 인터페이스는 그 틱의
+값이 비고(timeout), 그 읽기가 돌아올 때까지 건너뛴다(멈춘 ioctl 은 취소할 수 없다).
+"""
+import re
+import threading
+
+from .base import Availability, Channel, Field, Snapshot
+
+GB = 1e9
+MAX_PARALLEL = 4
+
+# (드라이버, 정규식, 지표 이름 틀, 종류, 우선순위 틀, 검증 상태)
+TABLE = [
+    ("mlx5_core", r"^(rx|tx)_pause_ctrl_phy$", "{0}_pause_frames_all", "frames", "all", "documented"),
+    ("mlx5_core", r"^(rx|tx)_global_pause$", "{0}_global_pause_frames", "frames", "global", "documented"),
+    ("mlx5_core", r"^(rx|tx)_global_pause_transition$", "{0}_global_pause_transitions", "transitions", "global", "documented"),
+    ("mlx5_core", r"^(rx|tx)_prio(\d)_pause$", "{0}_prio{1}_pause_frames", "frames", "{1}", "documented"),
+    ("mlx5_core", r"^(rx|tx)_prio(\d)_pause_transition$", "{0}_prio{1}_pause_transitions", "transitions", "{1}", "documented"),
+    ("mlx5_core", r"^(tx)_pause_storm_(warning|error)_events$", "{0}_pause_storm_{1}_events", "events", "all", "documented"),
+    ("ixgbe", r"^(rx|tx)_flow_control_(xon|xoff)$", "{0}_global_{1}_frames", "frames", "global", "unverified"),
+    ("igc", r"^(rx|tx)_flow_control_(xon|xoff)$", "{0}_global_{1}_frames", "frames", "global", "unverified"),
+    ("ixgbe", r"^(rx|tx)_pb_(\d)_(pxon|pxoff)$", "{0}_prio{1}_{2}_frames", "frames", "{1}", "unverified"),
+]
+PHY_BYTES = {"mlx5_core": {"rx_bytes_phy": ("rx_phy", "to_host"), "tx_bytes_phy": ("tx_phy", "from_host")}}
+
+
+def classify(driver, name):
+    """드라이버 통계 이름 → (지표, dims, 검증 상태) 또는 None."""
+    for drv, pat, tmpl, measure, prio, verified in TABLE:
+        if drv != driver:
+            continue
+        m = re.match(pat, name)
+        if m:
+            g = m.groups()
+            dims = {"direction": g[0], "priority": prio.format(*g), "measure": measure}
+            if any(x in g for x in ("xon", "xoff", "pxon", "pxoff")):
+                dims["xon_xoff"] = next(x for x in g if x in ("xon", "xoff", "pxon", "pxoff")).lstrip("p")
+            return tmpl.format(*g), dims, verified
+    return None
+
+
+class PauseChannel(Channel):
+    name = "pause"
+
+    def __init__(self, deadline_s=0.5):
+        self.deadline_s = deadline_s
+        self.nets = []          # (인터페이스, 대상 id, [읽을 이름])
+        self.busy = set()
+        self._lock = threading.Lock()
+
+    def groups(self, mode):
+        return {"ethtool": 5000 if mode == "always" else 100}
+
+    def probe(self, env, topo, mode):
+        fields, avail = [], []
+        for d in topo["devices"]:
+            if d["kind"] != "nic":
+                continue
+            drv = d.get("driver") or ""
+            for nd in d.get("netdevs") or []:
+                ifname = nd.split(":", 1)[1]
+                st, stats = env.ethtool_stats(ifname)
+                if st != "ok":
+                    avail.append(Availability(self.name, nd, "denied" if st == "denied" else "unsupported",
+                                              f"ethtool 통계: {st}"))
+                    continue
+                keys = []
+                for name in sorted(stats):
+                    c = classify(drv, name)
+                    if c:
+                        metric, dims, verified = c
+                        fields.append(Field("pause", "ethtool", nd, metric, "count", "increment", (f"eth:{ifname}:{name}",),
+                                            calc="increment", dims=dims, source=f"{drv} ethtool {name}",
+                                            verified=verified, topo_ref=d["link"]))
+                        keys.append(name)
+                    elif mode == "profile" and name in PHY_BYTES.get(drv, {}):
+                        metric, direction = PHY_BYTES[drv][name]
+                        fields.append(Field("link", "ethtool", nd, metric, "GBps", "rate", (f"eth:{ifname}:{name}",),
+                                            scale=1 / GB, scope="phy_port_frames", direction=direction,
+                                            source=f"{drv} ethtool {name}", verified="documented", topo_ref=d["link"]))
+                        keys.append(name)
+                if keys:
+                    self.nets.append((ifname, nd, keys))
+                avail.append(Availability(self.name, nd, "ok" if keys else "unsupported",
+                                          "" if keys else f"드라이버 {drv or '?'} 의 흐름 제어 이름표가 없다"))
+        return fields, avail
+
+    def read(self, env, group, clock):
+        t0 = clock.now()
+        values, fail, results, threads = {}, {}, {}, {}
+        sem = threading.Semaphore(MAX_PARALLEL)
+
+        def work(ifname):
+            with sem:
+                try:
+                    r = env.ethtool_stats(ifname)
+                except Exception:      # 읽기 스레드가 죽어도 수집은 계속한다
+                    r = ("error", {})
+            results[ifname] = r
+            with self._lock:
+                self.busy.discard(ifname)
+
+        for ifname, target, _ in self.nets:
+            with self._lock:
+                if ifname in self.busy:
+                    fail[target] = "timeout"        # 지난 읽기가 아직 돌아오지 않았다
+                    continue
+                self.busy.add(ifname)
+            th = threading.Thread(target=work, args=(ifname,), daemon=True)
+            th.start()
+            threads[ifname] = th
+        end = t0 + self.deadline_s
+        for ifname, th in threads.items():
+            th.join(max(0.0, end - clock.now()))
+        for ifname, target, keys in self.nets:
+            if ifname not in threads:
+                continue
+            r = results.get(ifname)
+            if r is None:
+                fail[target] = "timeout"
+                continue
+            st, stats = r
+            if st != "ok":
+                fail[target] = "denied" if st == "denied" else "error"
+                continue
+            for k in keys:
+                if k in stats:
+                    values[f"eth:{ifname}:{k}"] = stats[k]
+        return Snapshot(t0, clock.now(), values, fail)

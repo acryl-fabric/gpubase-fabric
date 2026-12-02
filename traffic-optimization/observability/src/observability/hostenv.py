@@ -55,6 +55,13 @@ def run_process(cmd, timeout):
     return Result("ok" if r.returncode == 0 else "error", r.returncode, r.stdout, r.stderr)
 
 
+def _real_ethtool(ifname):
+    if _forbidden:
+        raise RealHostForbidden(f"테스트 중 실제 ethtool 통계 읽기: {ifname}")
+    from .ethtool import read_stats
+    return read_stats(ifname)
+
+
 def _real_runner(cmd, timeout):
     if _forbidden:
         raise RealHostForbidden(f"테스트 중 실제 명령 실행: {cmd[0]}")
@@ -68,11 +75,12 @@ class HostEnv:
     호스트 기준이다. 그래서 모듈 코드는 가짜 트리인지 모른다.
     """
 
-    def __init__(self, root=None, runner=None):
+    def __init__(self, root=None, runner=None, ethtool=None):
         if root is None and runner is None and _forbidden:
             raise RealHostForbidden("테스트 중 실제 호스트용 HostEnv 를 만들었다")
         self.root = None if root is None else os.fspath(root).rstrip("/")
         self._runner = runner or _real_runner
+        self._ethtool = ethtool or _real_ethtool
 
     def _p(self, path):
         if self.root is None:
@@ -129,3 +137,7 @@ class HostEnv:
 
     def run(self, cmd, timeout):
         return self._runner(list(cmd), timeout)
+
+    def ethtool_stats(self, ifname):
+        """NIC 드라이버 통계 → (상태, {이름: 값}). `ethtool -S` 와 같은 값을 ioctl 로 읽는다."""
+        return self._ethtool(ifname)

@@ -76,6 +76,16 @@ class FakeHost:
             (d / "physfn").symlink_to(self.paths[physfn])
         return bdf
 
+    def irqs(self, bdf, affinity):
+        """장치의 MSI 인터럽트와 처리 CPU 설정. affinity: {IRQ 번호: "CPU 목록"}."""
+        d = self.paths[bdf] / "msi_irqs"
+        d.mkdir(exist_ok=True)
+        for n, cpus in affinity.items():
+            (d / str(n)).write_text("msix\n")
+            irq = self.root / "proc" / "irq" / str(n)
+            irq.mkdir(parents=True, exist_ok=True)
+            (irq / "effective_affinity_list").write_text(f"{cpus}\n")
+
     # 자주 쓰는 모양 ------------------------------------------------------------------------
     def bridge(self, bdf, parent, gen=4, width=16, numa=-1):
         return self.func(bdf, parent, 0x060400, vendor=0x8086, device=0x347A, numa=numa, gen=gen, width=width)

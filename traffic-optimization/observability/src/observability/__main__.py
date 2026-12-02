@@ -107,8 +107,9 @@ def parser():
 
     c = sub.add_parser("collect", help="통합 수집", description="틱 격자에 맞춰 장치·커널 카운터를 모아 실행 폴더에 남긴다")
     c.add_argument("--out", required=True, metavar="DIR", help="실행 폴더(없거나 비어 있어야 한다)")
-    c.add_argument("--mode", choices=("always", "profile"), default="always",
-                   help="always: 상시(기본 1 s, 가벼운 항목) | profile: 작업 프로파일(기본 0.1 s, 항목 많이)")
+    c.add_argument("--mode", choices=("always", "profile"), default=None,
+                   help="always: 상시(기본 1 s, 가벼운 항목) | profile: 작업 프로파일(기본 0.1 s, 항목 많이). "
+                        "기본은 명령을 감싸면 profile, 아니면 always")
     c.add_argument("-i", "--interval", type=float, metavar="SEC", help="간격(초, 0.01 이상). 기본은 모드에 따른다")
     c.add_argument("--duration", type=float, metavar="SEC", help="이 시간만큼 모으고 끝낸다(없으면 Ctrl-C 까지)")
     c.add_argument("--channels", metavar="LIST", help="쓸 채널(쉼표). 기본은 전부: link,rnic,pause,kernel,memory,mbm,gpu")
@@ -117,6 +118,11 @@ def parser():
     c.add_argument("--html", metavar="FILE", help="모니터링 페이지(위 토폴로지·용량, 아래 최근 타임라인)를 주기적으로 다시 쓴다")
     c.add_argument("--html-every", type=float, default=10, metavar="SEC", help="페이지를 다시 쓰는 주기(기본 10초)")
     c.add_argument("--html-window", type=int, default=1800, metavar="SEC", help="페이지에 보일 최근 구간(기본 1800초)")
+    c.add_argument("--pre", type=float, default=2.0, metavar="SEC", help="명령을 감쌀 때 작업 전 기준 구간(기본 2초)")
+    c.add_argument("--post", type=float, default=2.0, metavar="SEC", help="명령을 감쌀 때 작업이 끝난 뒤 더 모으는 구간(기본 2초)")
+    c.add_argument("--redact-cmd", action="store_true", help="run.json 에 감싼 명령을 남기지 않는다")
+    c.add_argument("command", nargs=argparse.REMAINDER, metavar="-- 명령 [인자...]",
+                   help="이 명령을 감싸 실행하며 모은다. 작업이 끝나면 --post 뒤에 끝내고, 작업의 종료 코드를 돌려준다")
     c.set_defaults(func=_collect)
 
     w = sub.add_parser("watch", help="터미널 실시간 화면", description="collect 와 같은 수집을 파일 없이 돌리며 장치별 최근 값을 보인다")

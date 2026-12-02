@@ -24,6 +24,8 @@
 - 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → run.json 최종 상태 → (--html) 마지막 페이지 → .lock 삭제.
 - --html: 수집 중에는 페이지를 별도 프로세스(page.spawn)가 실행 폴더를 읽어 그린다. 수집 프로세스는 그리지
   않는다(GIL 을 나누면 0.1초 간격에서 틱을 놓친다).
+- `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
+  종료 코드는 run.json 의 task 에. 수집이 먼저 끝나면(SIGTERM, Ctrl-C) 작업을 끝낸다.
 """
 import csv
 import io
@@ -49,6 +51,7 @@ from .channels.rnic import RnicChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
 from . import page
 from .run import ColumnSet, dumps, write_atomic
+from .task import Task
 
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
 DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
@@ -114,7 +117,7 @@ class Collector:
 
     def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
                  node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800,
-                 on_row=None, max_rows=None, render=None):
+                 on_row=None, max_rows=None, render=None, task=None, pre_s=2.0, post_s=2.0):
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
@@ -128,6 +131,7 @@ class Collector:
         self.html, self.html_every_ms, self.html_window_s = html, int(html_every_s * 1000), html_window_s
         self.on_row, self.max_rows = on_row, max_rows
         self.render = render or page.spawn
+        self.task, self.pre_s, self.post_s = task, pre_s, post_s
         self._render = None          # 수집 중 페이지를 그리는 프로세스
 
     # ------------------------------------------------------------------ 준비
@@ -136,6 +140,8 @@ class Collector:
             claim(self.out)
             self.claimed = True
         env = self.env
+        if self.task is not None:
+            self.task.spawn()          # 작업 카운터를 붙일 수 있게 pid 를 먼저 정한다(신호 전까지 실행하지 않는다)
         self.topo = tp.build(env, node=self.node)
         topology_enrich.enrich(self.topo, env, tools=self.tools)
         self.channels, fields, avail, groups = [], [], [], {}
@@ -182,6 +188,7 @@ class Collector:
             "groups": {g: {"channel": v["channel"].name, "period_ms": v["period_ms"]} for g, v in self.groups.items()},
             "availability": self.availability, "columns": self.columns.dictionary(),
             "events_dropped": getattr(getattr(self, "events", None), "dropped", {}),
+            **({"task": self.task.as_dict(), "pre_s": self.pre_s, "post_s": self.post_s} if self.task is not None else {}),
         }
 
     def write_run_json(self, ended_ms=None):
@@ -248,7 +255,7 @@ class Collector:
         try:
             self.prepare()
             grid = TickGrid(self.clock, self.interval_ms)
-            first, prev, skipped = None, {}, 0
+            first, prev, skipped, end_at = None, {}, 0, None
             while not self.stopping:
                 grid.sleep_until_next(self.sleep)
                 tick_ms = grid.next_ms
@@ -266,6 +273,10 @@ class Collector:
                         break
                     if self.html and self.out is not None and tick_ms % self.html_every_ms < self.interval_ms:
                         self.write_html(live=True)
+                if self.task is not None:
+                    end_at = self._step_task(tick_ms, first, end_at)
+                    if end_at is not None and self.clock.now() >= end_at:
+                        break
                 skipped = grid.advance(self.clock.now())
                 if skipped:
                     self.events.add(tick_ms, "skipped_ticks", count=skipped)
@@ -280,6 +291,19 @@ class Collector:
         finally:
             self.finish()
         return self.status
+
+    def _step_task(self, tick_ms, first, end_at):
+        """기준 구간이 지나면 작업을 시작하고, 끝나면 꼬리 구간 뒤의 마감(단조 시각)을 정한다."""
+        t = self.task
+        if t.status == "pending" and tick_ms - first >= self.pre_s * 1000:
+            ok = t.start()
+            self.events.add(tick_ms, "task_start" if ok else "task_exec_failed", **({} if ok else {"error": t.error}))
+            if self.out is not None:
+                self.write_run_json()
+        if end_at is None and t.status != "pending" and t.done:
+            self.events.add(self.clock.utc_ms(t.end_mono), "task_end", exit_code=t.exit_code, signal=t.signal)
+            end_at = t.end_mono + self.post_s
+        return end_at
 
     def _now_ms(self):
         return self.clock.utc_ms(self.clock.now())
@@ -331,7 +355,7 @@ class Collector:
                 self.events.add(self._now_ms(), "html_error", error=str(e))
             return
         try:
-            text = page.render_run(self.out, self.html_window_s)
+            text = page.render_run(self.out, None if self.task is not None else self.html_window_s)
         except Exception as e:          # 깨진 파일 등: 마지막 판 대신 안내 판(수집 결과는 그대로)
             self.events.add(self._now_ms(), "html_error", error=f"{type(e).__name__}: {e}")
             text = page.failed_page(self.out, f"{type(e).__name__}: {e}")
@@ -343,6 +367,11 @@ class Collector:
     def finish(self):
         """끝내는 순서: 채널 멈춤 → CSV 닫기 → 수집 중 페이지 프로세스 거두기 → 최종 run.json → 마지막 판
         → events 닫기 → .lock 삭제. 한 단계가 실패해도 뒤 단계(특히 .lock 삭제)는 한다. 첫 예외는 다시 낸다."""
+        if self.task is not None:
+            try:
+                self.task.terminate()          # 수집이 먼저 끝났으면 작업도 끝낸다(이미 끝났으면 아무것도 안 한다)
+            except Exception:
+                pass
         for ch in getattr(self, "channels", []):
             try:
                 ch.stop()
@@ -389,16 +418,31 @@ def cmd_collect(args, env=None):
     if args.interval is not None and round(args.interval * 1000) < MIN_INTERVAL_MS:
         print(f"간격은 {MIN_INTERVAL_MS / 1000:g}초 이상이어야 한다: {args.interval:g}", file=sys.stderr)
         return 2         # 실행 폴더를 만들기 전에 거부한다
+    command = list(args.command or [])
+    if command and command[0] == "--":
+        command = command[1:]
+    if command and args.duration is not None:
+        print("명령을 감싸면 --duration 대신 작업이 끝날 때까지 모은다(--pre, --post)", file=sys.stderr)
+        return 2
+    if args.pre < 0 or args.post < 0:
+        print("--pre, --post 는 0 이상이어야 한다", file=sys.stderr)
+        return 2
+    mode = args.mode or ("profile" if command else "always")
+    argv = list(getattr(args, "argv", None) or [])
+    if args.redact_cmd and "--" in argv:
+        argv = argv[:argv.index("--") + 1] + ["<redacted>"]
     if args.html and not (args.html_every >= 1 and args.html_window > 0):
         print("--html-every 는 1초 이상, --html-window 는 0보다 커야 한다(페이지 새로고침은 초 단위)", file=sys.stderr)
         return 2
     if args.html and page.collides(args.out, args.html):
         print(f"{args.html}: 실행 폴더의 {page.collides(args.out, args.html)} 와 같은 파일이다", file=sys.stderr)
         return 2
-    c = Collector(env, args.out, mode=args.mode, interval_ms=round(args.interval * 1000) if args.interval else None,
+    clock = Clock()
+    task = Task(command, clock, redact=args.redact_cmd) if command else None
+    c = Collector(env, args.out, mode=mode, interval_ms=round(args.interval * 1000) if args.interval else None,
                   duration_s=args.duration, channels=names, tools=not args.no_tools, node=args.node,
-                  argv=getattr(args, "argv", None), html=args.html, html_every_s=args.html_every,
-                  html_window_s=args.html_window)
+                  argv=argv, clock=clock, html=args.html, html_every_s=args.html_every,
+                  html_window_s=args.html_window, task=task, pre_s=args.pre, post_s=args.post)
     old = {s: signal.signal(s, c.stop) for s in (signal.SIGTERM,)}
     try:
         status = c.run()
@@ -408,4 +452,11 @@ def cmd_collect(args, env=None):
     finally:
         for s, h in old.items():
             signal.signal(s, h)
+    if task is not None and status != "failed":
+        if task.status == "exec_failed":
+            return 127
+        if task.signal:
+            return 128 + task.signal
+        if task.exit_code is not None:
+            return task.exit_code          # 감싼 작업의 종료 코드를 그대로(스크립트에서 이어 쓰게)
     return 0 if status in ("finished", "interrupted") else 1

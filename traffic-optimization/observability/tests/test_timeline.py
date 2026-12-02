@@ -20,7 +20,7 @@ from test_collect import FakeTime, host, run      # noqa: F401  (host 는 fixtur
 
 class Done:
     """끝난 페이지 프로세스 흉내."""
-    returncode, stderr = 0, None
+    returncode, errfile = 0, None
 
     def poll(self):
         return 0
@@ -54,13 +54,13 @@ def test_a_page_still_drawing_is_not_started_again_and_is_awaited_at_the_end(hos
     log = []
 
     class Busy:
-        returncode, stderr = None, None
+        returncode, errfile = None, None
 
         def poll(self):
             return self.returncode
 
-        def wait(self, timeout=None):
-            log.append(("wait", timeout))
+        def wait(self, timeout=None):            # 기다릴 때 run.json 은 아직 수집 중이어야 한다
+            log.append(("wait", timeout, json.load(open(tmp_path / "r" / "run.json"))["status"]))
             self.returncode = 0
             return 0
     procs = []
@@ -71,7 +71,7 @@ def test_a_page_still_drawing_is_not_started_again_and_is_awaited_at_the_end(hos
     ft = FakeTime()
     c, status = run(env, tmp_path / "r", ft, duration_s=35, html=str(tmp_path / "p.html"), html_every_s=10, render=render)
     assert status == "finished" and len(procs) == 1                 # 앞의 판이 안 끝나 다시 띄우지 않았다
-    assert log == [("wait", 30)]                                    # 끝낼 때 기다린 뒤 마지막 판
+    assert log == [("wait", 30, "running")]              # 끝낼 때 먼저 거두고, 그다음 최종 run.json·마지막 판
     assert "상태 <b>finished</b>" in (tmp_path / "p.html").read_text()
 
 
@@ -83,7 +83,7 @@ def test_a_failed_page_process_is_recorded_and_collection_goes_on(host, tmp_path
         returncode = 1
 
         def __init__(self):
-            self.stderr = _io.BytesIO(b"Traceback ...\nValueError: broken\n")
+            self.errfile = _io.BytesIO(b"Traceback ...\nValueError: broken\n")
 
         def poll(self):
             return 1
@@ -164,8 +164,8 @@ def test_spawned_page_process_draws_a_live_page(host, tmp_path):
     ft = FakeTime()
     run(env, tmp_path / "r", ft, duration_s=5)
     p = page.spawn(str(tmp_path / "r"), str(tmp_path / "x.html"), 60, 10)
-    assert p.wait(timeout=60) == 0, p.stderr.read()
-    p.stderr.close()
+    assert p.wait(timeout=60) == 0, (p.errfile.seek(0), p.errfile.read())
+    p.errfile.close()
     text = (tmp_path / "x.html").read_text()
     assert "<meta http-equiv='refresh' content='10'>" in text and "수집 중 — 최근 1분, 10초마다 갱신" in text
 
@@ -211,3 +211,92 @@ def test_tail_rows_drops_a_half_written_last_line_and_handles_empty_files(tmp_pa
     assert page.tail_rows(str(p), window_ms=1000) == []
     p.write_text("tick_ms,t_e")                                  # 헤더도 덜 써졌다
     assert page.tail_rows(str(p)) == []
+
+
+def test_spawn_passes_absolute_paths_after_options_and_runs_from_the_package(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    seen = {}
+
+    class P:
+        pass
+
+    def fake_popen(cmd, **kw):
+        seen.update(cmd=cmd, **kw)
+        return P()
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.chdir(tmp_path)
+    p = page.spawn("-run", "-page.html", 1800, 10)
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--") + 1] == str(tmp_path / "-run")            # '-'로 시작하는 폴더도 위치 인자
+    assert f"--html={tmp_path / '-page.html'}" in cmd and "--window=1800" in cmd and "--refresh=10" in cmd
+    assert seen["cwd"] == os.path.dirname(os.path.dirname(page.__file__)) and seen["start_new_session"]
+    assert seen["stderr"] is p.errfile                                     # 파이프가 아니라 파일
+    p.errfile.close()
+
+
+def test_a_real_page_process_that_fails_is_recorded(host, tmp_path):
+    h, env, stats = host
+    ft = FakeTime()
+    c, _ = run(env, tmp_path / "r", ft, duration_s=3)
+    c._render = page.spawn(str(tmp_path / "nope"), str(tmp_path / "x.html"), 60, 10)   # 실행 폴더가 아니다
+    c.events = __import__("observability.collect", fromlist=["Events"]).Events(str(tmp_path / "ev.jsonl"))
+    assert c._reap(wait_s=60)
+    c.events.close()
+    ev = [json.loads(x) for x in open(tmp_path / "ev.jsonl")]
+    assert ev[0]["kind"] == "html_error" and ev[0]["returncode"] == 2 and "run.json 가 없다" in ev[0]["error"]
+
+
+def test_a_page_process_that_does_not_finish_is_killed(host, tmp_path):
+    import subprocess
+    h, env, stats = host
+    log = []
+
+    class Stuck:
+        returncode, errfile = None, None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            if self.returncode is None and timeout == 30:
+                log.append("waited")
+                raise subprocess.TimeoutExpired("page", timeout)
+            return self.returncode
+
+        def kill(self):
+            log.append("kill")
+            self.returncode = -9
+    ft = FakeTime()
+    c, status = run(env, tmp_path / "r", ft, duration_s=15, html=str(tmp_path / "p.html"), html_every_s=10,
+                    render=lambda *a: Stuck())
+    assert status == "finished" and log == ["waited", "kill"]
+    kinds = [json.loads(x)["kind"] for x in open(tmp_path / "r" / "events.jsonl")]
+    assert "html_timeout" in kinds and "html_error" in kinds              # 죽인 것도 실패로 남는다
+    assert not (tmp_path / "r" / ".lock").exists()
+
+
+def test_a_final_page_that_cannot_be_drawn_leaves_a_static_notice(host, tmp_path, monkeypatch):
+    h, env, stats = host
+
+    def broken(*a, **kw):
+        raise ValueError("깨진 줄")
+    monkeypatch.setattr(page, "render_run", broken)
+    ft = FakeTime()
+    c, status = run(env, tmp_path / "r", ft, duration_s=15, html=str(tmp_path / "p.html"), html_every_s=10,
+                    render=lambda *a: Done())
+    text = (tmp_path / "p.html").read_text()
+    assert status == "finished" and "페이지를 그리지 못했다" in text and "http-equiv" not in text
+    assert not (tmp_path / "r" / ".lock").exists()
+    assert json.load(open(tmp_path / "r" / "run.json"))["status"] == "finished"
+
+
+def test_a_page_path_that_is_a_run_folder_file_is_refused(host, tmp_path):
+    from observability.__main__ import main
+    h, env, stats = host
+    out = tmp_path / "r"
+    assert main(["collect", "--out", str(out), "--duration", "1", "--html", str(out / "series.csv")], env=env) == 2
+    assert not out.exists()                                                # 폴더를 만들기 전에 거부
+    ft = FakeTime()
+    run(env, out, ft, duration_s=3)
+    assert main(["page", str(out), "--html", str(out / "run.json")]) == 2

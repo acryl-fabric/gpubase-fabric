@@ -22,11 +22,22 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 from . import timeline
 from .run import write_atomic
 
 CHUNK = 1 << 20
+RESERVED = (".lock", "run.json", "topology.json", "series.csv", "events.jsonl")    # 실행 폴더의 파일
+
+
+def collides(out, html):
+    """HTML 경로가 실행 폴더의 파일과 같으면 그 이름. 같은 파일을 덮어쓰지 않게 시작 전에 거른다."""
+    target = os.path.realpath(html)
+    for name in RESERVED:
+        if target == os.path.realpath(os.path.join(out, name)):
+            return name
+    return None
 
 
 def tail_rows(path, window_ms=None, chunk=CHUNK):
@@ -86,16 +97,37 @@ def render_run(out, window_s=None, refresh_s=None):
     return timeline.page(topo, run, rows, f"노드 모니터링 — {run.get('node')}", sub, refresh_s=refresh_s)
 
 
+def failed_page(out, error):
+    """마지막 판을 그리지 못했을 때 쓰는 짧은 판(새로고침 없음). 수집 중 판이 그대로 남아 계속 새로고침하지 않게."""
+    return (f"<!doctype html><html lang=ko><meta charset=utf-8><title>페이지를 그리지 못했다</title><body>"
+            f"<h1>페이지를 그리지 못했다</h1><p>{timeline._e(error)}</p><p>실행 폴더: {timeline._e(out)}. "
+            f"수집 결과는 그 폴더에 있다. <code>python -m observability page</code> 로 다시 그려 본다.</p></body></html>")
+
+
 def spawn(out, html, window_s, refresh_s, nice=10):
-    """수집 중 페이지를 별도 프로세스로 그린다. 이 패키지를 찾을 수 있게 PYTHONPATH 앞에 패키지 위치를 둔다."""
+    """수집 중 페이지를 별도 프로세스로 그린다. 돌려준 Popen 의 errfile 에 자식의 stderr 가 쌓인다.
+
+    - 이 패키지와 같은 구현을 쓰게 패키지가 있는 폴더에서 띄우고(`python -m` 은 작업 폴더를 먼저 찾는다)
+      PYTHONPATH 앞에도 둔다. 그래서 경로는 절대 경로로 넘기고, 실행 폴더는 `--` 뒤에 둔다('-'로 시작해도 된다).
+    - stderr 는 파이프가 아니라 임시 파일로 받는다. 파이프는 아무도 읽지 않으면 차서 자식이 멈춘다.
+    - 별도 세션: 터미널의 Ctrl-C 가 그리는 프로세스까지 가지 않는다(수집기가 끝낼 때 기다리거나 죽인다).
+    """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p))
-    cmd = [sys.executable, "-m", "observability", "page", out, "--html", html, "--refresh", f"{refresh_s:g}",
-           "--nice", str(nice)]
+    cmd = [sys.executable, "-m", "observability", "page", f"--html={os.path.abspath(html)}",
+           f"--refresh={refresh_s:g}", f"--nice={nice}"]
     if window_s:
-        cmd += ["--window", f"{window_s:g}"]
-    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                            env=env, start_new_session=True)
+        cmd.append(f"--window={window_s:g}")
+    cmd += ["--", os.path.abspath(out)]
+    err = tempfile.TemporaryFile()
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=env,
+                             cwd=root, start_new_session=True)
+    except BaseException:
+        err.close()
+        raise
+    p.errfile = err
+    return p
 
 
 def cmd_page(args):
@@ -103,6 +135,10 @@ def cmd_page(args):
         if not os.path.exists(os.path.join(args.run, name)):
             print(f"{args.run}: {name} 가 없다(collect 의 실행 폴더가 아니다)", file=sys.stderr)
             return 2
+    name = collides(args.run, args.html)
+    if name:
+        print(f"{args.html}: 실행 폴더의 {name} 와 같은 파일이다", file=sys.stderr)
+        return 2
     if args.nice:
         try:
             os.nice(args.nice)

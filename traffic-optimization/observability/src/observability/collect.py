@@ -31,6 +31,7 @@ import json
 import os
 import signal
 import socket
+import subprocess
 import time
 import uuid
 
@@ -277,25 +278,37 @@ class Collector:
             self.finish()
         return self.status
 
+    def _now_ms(self):
+        return self.clock.utc_ms(self.clock.now())
+
     def _reap(self, wait_s=None):
-        """앞의 페이지 프로세스가 끝났으면 거둔다(실패면 events 에 남긴다). 아직 돌고 있으면 False."""
+        """앞의 페이지 프로세스가 끝났으면 거둔다(실패면 events 에 남긴다). 아직 돌고 있으면 False.
+        wait_s 를 주면 그만큼 기다리고, 그래도 안 끝나면 죽인다(html_timeout)."""
         p = self._render
         if p is None:
             return True
-        if wait_s is not None:
+        if wait_s is not None and p.poll() is None:
             try:
                 p.wait(timeout=wait_s)
-            except Exception:
-                p.kill()
-                p.wait()
+            except subprocess.TimeoutExpired:
+                self.events.add(self._now_ms(), "html_timeout", waited_s=wait_s)
+                try:
+                    p.kill()
+                    p.wait(timeout=5)
+                except Exception:
+                    pass
         if p.poll() is None:
             return False
-        err = p.stderr.read().decode("utf-8", "replace") if getattr(p, "stderr", None) else ""
-        if getattr(p, "stderr", None):
-            p.stderr.close()
+        err = ""
+        f = getattr(p, "errfile", None)
+        if f is not None:
+            try:
+                f.seek(0)
+                err = f.read().decode("utf-8", "replace")
+            finally:
+                f.close()
         if p.returncode:
-            self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", returncode=p.returncode,
-                            error=err.strip()[-500:])
+            self.events.add(self._now_ms(), "html_error", returncode=p.returncode, error=err.strip()[-500:])
         self._render = None
         return True
 
@@ -303,8 +316,8 @@ class Collector:
         """모니터링 페이지: 위 토폴로지·용량, 아래 최근 창의 타임라인.
 
         수집 중(live)에는 별도 프로세스를 띄워 그리고 기다리지 않는다. 앞의 프로세스가 아직 돌고 있으면 이번
-        갱신은 건너뛴다. 끝낼 때는 앞의 프로세스를 기다린 뒤(그 판이 마지막 판을 덮지 않게) 마지막 판을 이
-        프로세스에서 디스크의 실행 폴더로 그린다.
+        갱신은 건너뛴다. 끝낼 때(finish)는 앞의 프로세스를 먼저 거두고, 최종 run.json 을 쓴 뒤 마지막 판을 이
+        프로세스에서 디스크의 실행 폴더로 그린다. 마지막 판을 못 그리면 새로고침하지 않는 짧은 안내 판을 쓴다.
         """
         if live:
             if not self._reap():
@@ -312,15 +325,21 @@ class Collector:
             try:
                 self._render = self.render(self.out, self.html, self.html_window_s, self.html_every_ms / 1000)
             except OSError as e:
-                self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
+                self.events.add(self._now_ms(), "html_error", error=str(e))
             return
-        self._reap(wait_s=PAGE_WAIT_S)
         try:
-            write_atomic(self.html, page.render_run(self.out, self.html_window_s))
+            text = page.render_run(self.out, self.html_window_s)
+        except Exception as e:          # 깨진 파일 등: 마지막 판 대신 안내 판(수집 결과는 그대로)
+            self.events.add(self._now_ms(), "html_error", error=f"{type(e).__name__}: {e}")
+            text = page.failed_page(self.out, f"{type(e).__name__}: {e}")
+        try:
+            write_atomic(self.html, text)
         except OSError as e:
-            self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
+            self.events.add(self._now_ms(), "html_error", error=str(e))
 
     def finish(self):
+        """끝내는 순서: 채널 멈춤 → CSV 닫기 → 수집 중 페이지 프로세스 거두기 → 최종 run.json → 마지막 판
+        → events 닫기 → .lock 삭제. 한 단계가 실패해도 뒤 단계(특히 .lock 삭제)는 한다. 첫 예외는 다시 낸다."""
         for ch in getattr(self, "channels", []):
             try:
                 ch.stop()
@@ -328,17 +347,28 @@ class Collector:
                 pass
         if not self.claimed:          # 점유하지 못했으면(또는 watch) 파일은 건드리지 않는다
             return
+        errors = []
+
+        def step(fn):
+            try:
+                fn()
+            except Exception as e:
+                errors.append(e)
         if getattr(self, "csv_f", None):
-            self.csv_f.close()
-        if getattr(self, "columns", None) is not None:
-            self.write_run_json(self.clock.utc_ms(self.clock.now()))
-            if self.html and getattr(self, "events", None):
-                self.write_html(live=False)
+            step(self.csv_f.close)
         if getattr(self, "events", None):
-            self.events.close()
+            step(lambda: self._reap(wait_s=PAGE_WAIT_S))
+        if getattr(self, "columns", None) is not None:
+            step(lambda: self.write_run_json(self._now_ms()))
+            if self.html and getattr(self, "events", None):
+                step(lambda: self.write_html(live=False))
+        if getattr(self, "events", None):
+            step(self.events.close)
         lock = os.path.join(self.out, ".lock")
         if os.path.exists(lock):
             os.unlink(lock)
+        if errors:
+            raise errors[0]
 
     def stop(self, *_):
         self.stopping = True
@@ -356,6 +386,9 @@ def cmd_collect(args, env=None):
     if args.interval is not None and round(args.interval * 1000) < MIN_INTERVAL_MS:
         print(f"간격은 {MIN_INTERVAL_MS / 1000:g}초 이상이어야 한다: {args.interval:g}", file=sys.stderr)
         return 2         # 실행 폴더를 만들기 전에 거부한다
+    if args.html and page.collides(args.out, args.html):
+        print(f"{args.html}: 실행 폴더의 {page.collides(args.out, args.html)} 와 같은 파일이다", file=sys.stderr)
+        return 2
     c = Collector(env, args.out, mode=args.mode, interval_ms=round(args.interval * 1000) if args.interval else None,
                   duration_s=args.duration, channels=names, tools=not args.no_tools, node=args.node,
                   argv=getattr(args, "argv", None), html=args.html, html_every_s=args.html_every,

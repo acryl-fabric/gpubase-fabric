@@ -11,6 +11,7 @@
   collect   통합 수집(실행 폴더에 시계열과 열 사전)
   watch     터미널 실시간 화면(파일 없음)
   page      실행 폴더의 페이지(위 토폴로지·용량, 아래 타임라인)
+  summarize 실행 폴더의 구간 요약(summary.json)
 """
 import argparse
 import sys
@@ -142,7 +143,21 @@ def parser():
     p.add_argument("--refresh", type=float, metavar="SEC", help="이 주기로 스스로 새로고침하는 수집 중 페이지로 그린다")
     p.add_argument("--nice", type=int, default=0, help=argparse.SUPPRESS)
     p.set_defaults(func=_page)
+
+    s = sub.add_parser("summarize", help="구간 요약", description="실행 폴더의 열마다 구간 통계를 summary.json 으로 쓴다. "
+                       "기본 구간은 실행 전체와(명령을 감쌌으면) 작업 구간")
+    s.add_argument("run", metavar="DIR", help="collect 의 실행 폴더")
+    s.add_argument("--from", dest="from_", metavar="T", help="구간 시작(UTC epoch ms 또는 ISO, 예: 2026-12-02T10:00:00Z)")
+    s.add_argument("--to", metavar="T", help="구간 끝(포함하지 않음)")
+    s.add_argument("--marks", metavar="CSV", help="name,start,end 줄마다 구간 하나")
+    s.add_argument("--out", metavar="FILE", help="쓸 파일(기본 DIR/summary.json, '-' 이면 표준 출력)")
+    s.set_defaults(func=_summarize)
     return ap
+
+
+def _summarize(args, env=None):
+    from .summary import cmd_summarize
+    return cmd_summarize(args)
 
 
 def _page(args, env=None):

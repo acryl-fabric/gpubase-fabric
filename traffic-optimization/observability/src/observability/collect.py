@@ -21,7 +21,8 @@
   status=skip, 값·창 열은 빈 칸이다.
 - 묶음의 창 = 직전 성공 읽기 ~ 이번 읽기(스냅샷 읽기 중앙 시각). 읽기가 실패하면 창이 비고, 다음 성공
   읽기의 창이 그만큼 길다.
-- 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → run.json 최종 상태 → (--html) 마지막 페이지 → .lock 삭제.
+- 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → (프로파일·작업) summary.json → run.json 최종 상태 →
+  (--html) 마지막 페이지 → .lock 삭제.
 - --html: 수집 중에는 페이지를 별도 프로세스(page.spawn)가 실행 폴더를 읽어 그린다. 수집 프로세스는 그리지
   않는다(GIL 을 나누면 0.1초 간격에서 틱을 놓친다).
 - `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
@@ -51,6 +52,7 @@ from .channels.rnic import RnicChannel
 from .channels.task import TaskChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
 from . import page
+from . import summary
 from .run import ColumnSet, dumps, write_atomic
 from .task import Task
 
@@ -309,6 +311,13 @@ class Collector:
             end_at = t.end_mono + self.post_s
         return end_at
 
+    def write_summary(self, ended_ms):
+        """프로파일(또는 작업을 감싼) 실행이 끝날 때 summary.json(실행 전체 + 작업 구간)."""
+        run = self.run_doc(ended_ms)
+        rows = page.tail_rows(os.path.join(self.out, "series.csv"))
+        doc = summary.build(run, self.topo, rows, summary.default_intervals(run, rows))
+        write_atomic(os.path.join(self.out, "summary.json"), dumps(doc))
+
     def _now_ms(self):
         return self.clock.utc_ms(self.clock.now())
 
@@ -395,7 +404,10 @@ class Collector:
         if getattr(self, "events", None):
             step(lambda: self._reap(wait_s=PAGE_WAIT_S))
         if getattr(self, "columns", None) is not None:
-            step(lambda: self.write_run_json(self._now_ms()))
+            ended = self._now_ms()
+            if self.mode == "profile" or self.task is not None:
+                step(lambda: self.write_summary(ended))
+            step(lambda: self.write_run_json(ended))
             if self.html and getattr(self, "events", None):
                 step(lambda: self.write_html(live=False))
         if getattr(self, "events", None):

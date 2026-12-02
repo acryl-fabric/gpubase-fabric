@@ -49,7 +49,8 @@ def render(collector, row):
                 continue
             txt = " ".join(f"{n} {_fmt(v, unit)}" for n, v in vals)
             peak = max((v for _, v in vals if v is not None), default=None)
-            pct = f" ({100 * peak / ymax:3.0f}%)" if ymax and unit == "GB/s" and peak is not None else ""
+            cap = ymax if isinstance(ymax, (int, float)) else None          # "shared:…" 는 용량이 아니다
+            pct = f" ({100 * peak / cap:3.0f}%)" if cap and unit == "GB/s" and peak is not None else ""
             parts.append(f"{name.split(' (')[0]}: {txt} {unit}{pct}")
         lines.append(f"{title:<16} {sub[:22]:<22} " + ("  |  ".join(parts) if parts else "(이번 줄에 값 없음)"))
     skipped = [g for g in collector.groups if row.get(f"status.{g}") not in ("ok", "skip", None)]

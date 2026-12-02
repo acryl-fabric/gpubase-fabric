@@ -42,6 +42,7 @@ from .channels.base import compute, group_status
 from .channels.gpu import GpuChannel
 from .channels.kernel import KernelChannel
 from .channels.link import LinkChannel
+from .channels.memory import MemoryChannel
 from .channels.pause import PauseChannel
 from .channels.rnic import RnicChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
@@ -52,7 +53,8 @@ RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
 DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
 EVENTS_MAX = 10000
 PAGE_WAIT_S = 30          # 끝낼 때 수집 중 페이지 프로세스를 기다리는 상한
-CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel, "gpu": GpuChannel}
+CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel,
+            "memory": MemoryChannel, "gpu": GpuChannel}
 
 
 class RunFolderError(RuntimeError):

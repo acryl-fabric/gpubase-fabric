@@ -20,7 +20,7 @@ import time
 from . import topology_html
 
 PLOT_W, STRIP_H, LABEL_W, STAT_X = 860, 58, 230, 40
-COLORS = {"gpu": "#2e7d32", "rnic": "#1565c0", "nic": "#4f7fae", "nvme": "#c96a12", "node": "#6a4fb3"}
+COLORS = {"gpu": "#2e7d32", "rnic": "#1565c0", "nic": "#4f7fae", "nvme": "#c96a12", "memory": "#b5473a", "node": "#6a4fb3"}
 
 
 def _e(s):
@@ -44,7 +44,8 @@ def _series(columns, pick):
 
 
 def strips(topo, columns):
-    """→ [(제목, 부제, 종류 색, [차트])]. 차트 = (이름, y 최대(None=자동), 단위, [(이름, 열, 점선, 비율환산)])."""
+    """→ [(제목, 부제, 종류 색, [차트])]. 차트 = (이름, y 최대, 단위, [(이름, 열, 점선)]).
+    y 최대: 숫자 = 용량, None = 차트마다 자동, "shared:<이름>" = 같은 이름의 차트끼리 같은 축(소켓끼리 비교)."""
     out = []
     links = {l["id"]: l for l in topo["links"]}
     for d in topo["devices"]:
@@ -91,6 +92,17 @@ def strips(topo, columns):
             sub = (refs + "  " + name).strip()
             out.append((f"{ {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]} {d['id'][5:]}",
                         sub if len(sub) <= 26 else sub[:25] + "…", kind, charts))
+    numa_of = {s["id"]: s.get("numa") or [] for s in topo.get("sockets") or []}
+    sockets = sorted({c["target"] for c in columns if c.get("channel") == "memory" and c.get("role") == "value"},
+                     key=lambda t: (len(t), t))
+    for s in sockets:
+        dram = _series(columns, lambda c: c["target"] == s and c["metric"] in ("dram_read", "dram_write"))
+        if dram:
+            nodes = ", ".join(n.replace(":", " ").upper() for n in numa_of.get(s, []))
+            out.append((f"메모리 소켓 {s.split(':')[1]}", (nodes + " · " if nodes else "") + "프로세스 구분 없음", "memory",
+                        [("DRAM 읽기·쓰기", "shared:memory", "GB/s",
+                          [("읽기" if c["metric"] == "dram_read" else "쓰기", col, c["metric"] == "dram_write")
+                           for col, c in dram])]))
     psi = _series(columns, lambda c: c["target"] == "node" and c["metric"].startswith("psi_") and c["metric"].endswith("_some"))
     if psi:
         out.append(("노드 압박 (PSI)", "멈춘 시간 비율", "node", [("some", None, "%", [(c["metric"][4:-5], col, False) for col, c in psi])]))
@@ -144,10 +156,12 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
                 v = v / w if w else None
             pts.append((r["_t"], v))
         data.append((name, col, dashed, pts))
-    top = ymax
+    shared = isinstance(ymax, tuple)          # ("shared", 값): 같은 종류 차트끼리 같은 축
+    top = ymax[1] if shared else ymax
     if top is None:
         top = max([v for _, _, _, p in data for _, v in p if v is not None] + [0]) * 1.15 or 1.0
-    g.append(f"<text class=ax x='{LABEL_W + PLOT_W + 4}' y='{y0 + 12}'>{top:.3g} {_e(unit)}{' (용량)' if ymax and unit == 'GB/s' else ''}</text>"
+    note = " (공통 축)" if shared else (" (용량)" if ymax and unit == "GB/s" else "")
+    g.append(f"<text class=ax x='{LABEL_W + PLOT_W + 4}' y='{y0 + 12}'>{top:.3g} {_e(unit)}{note}</text>"
              f"<text class=ax x='{LABEL_W + PLOT_W + 4}' y='{y0 + h + 4}'>0</text>")
     span = max(t1 - t0, 1e-9)
     stats_lines = []
@@ -190,11 +204,20 @@ def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None):
             return (b - a) / 1000 if a is not None and b is not None and b > a else None
         return f
     per_window = {c["col"]: window_s(c["col"]) for c in columns if c.get("role") == "value" and c.get("kind") == "increment"}
+    layout = strips(topo, columns)
+    shared = {}
+    for _, _, _, charts in layout:
+        for _, ymax, _, series in charts:
+            if isinstance(ymax, str):
+                vals = [_num(r.get(col)) for _, col, _ in series for r in rows if not isinstance(col, list)]
+                shared[ymax] = max([shared.get(ymax, 0)] + [v for v in vals if v is not None])
     parts, y = [], 0
-    for title, sub, kind, charts in strips(topo, columns):
+    for title, sub, kind, charts in layout:
         parts.append(f"<text class=t x='8' y='{y + 16}'>{_e(title)}</text><text class=s x='8' y='{y + 31}'>{_e(sub)}</text>")
         for ch in charts:
             name, ymax, unit, series = ch
+            if isinstance(ymax, str):
+                ymax = ("shared", shared.get(ymax, 0) * 1.15 or 1.0)
             parts.append(_chart(y, name, ymax, unit, series, rows, t0, t1, COLORS[kind], per_window))
             y += STRIP_H
         y += 10

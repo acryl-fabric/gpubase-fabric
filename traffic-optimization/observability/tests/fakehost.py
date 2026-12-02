@@ -76,6 +76,34 @@ class FakeHost:
             (d / "physfn").symlink_to(self.paths[physfn])
         return bdf
 
+    def uncore_pmu(self, name, ptype, cpumask="0,32", events=None, formats=None):
+        """/sys/bus/event_source/devices/<name>: type, cpumask, format/*, events/<이름>(+ .scale, .unit)."""
+        d = self.sys / "bus" / "event_source" / "devices" / name
+        (d / "events").mkdir(parents=True, exist_ok=True)
+        (d / "format").mkdir(exist_ok=True)
+        self._write(d, type=ptype, cpumask=cpumask)
+        for k, v in (formats or {"event": "config:0-7", "umask": "config:8-15"}).items():
+            (d / "format" / k).write_text(v + "\n")
+        for ev, (spec, scale, unit) in (events or {}).items():
+            (d / "events" / ev).write_text(spec + "\n")
+            if scale is not None:
+                (d / "events" / f"{ev}.scale").write_text(f"{scale}\n")
+            if unit is not None:
+                (d / "events" / f"{ev}.unit").write_text(unit + "\n")
+        return self
+
+    def imc_icelake(self, instances=2, cpumask="0,32"):
+        """Ice Lake 서버 모양: uncore_imc_free_running_N(read·write)과 uncore_imc_N(cas_count_*)이 함께 있다."""
+        for i in range(instances):
+            self.uncore_pmu(f"uncore_imc_free_running_{i}", 91 + i, cpumask, {
+                "read": ("event=0xff,umask=0x20", "6.103515625e-5", "MiB"),
+                "write": ("event=0xff,umask=0x21", "6.103515625e-5", "MiB"),
+                "dclk": ("event=0xff,umask=0x10", None, None)})
+            self.uncore_pmu(f"uncore_imc_{i}", 79 + i, cpumask, {
+                "cas_count_read": ("event=0x04,umask=0x0f", "6.103515625e-5", "MiB"),
+                "cas_count_write": ("event=0x04,umask=0x30", "6.103515625e-5", "MiB")})
+        return self
+
     def irqs(self, bdf, affinity):
         """장치의 MSI 인터럽트와 처리 CPU 설정. affinity: {IRQ 번호: "CPU 목록"}."""
         d = self.paths[bdf] / "msi_irqs"

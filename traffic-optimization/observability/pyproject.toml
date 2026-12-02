@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpubase-fabric-observability"
+version = "0.0.0"
+description = "Network-PCIe integrated observability tools for GPU cluster nodes"
+license = { text = "MPL-2.0" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+prometheus = ["prometheus_client>=0.17"]
+test = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

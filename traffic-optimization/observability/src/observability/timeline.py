@@ -61,9 +61,11 @@ def strips(topo, columns):
             nv = _series(columns, lambda c: c["target"] == d["id"] and c["metric"].startswith("nvlink_"))
             if nv:
                 charts.append(("NVLink", None, "GB/s", [(c["metric"].split("_")[1], col, c["metric"].endswith("rx")) for col, c in nv]))
-            dr = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] == "dram_active")
-            if dr:
-                charts.append(("메모리 활동", 1.0, "비율", [("활동", col, False) for col, _ in dr]))
+            act = {c["metric"]: col for col, c in _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in
+                                                          ("sm_active", "sm_occupancy", "tensor_active", "dram_active"))}
+            names = (("sm_active", "SM 활동"), ("sm_occupancy", "SM 점유"), ("tensor_active", "텐서"), ("dram_active", "메모리"))
+            if act:
+                charts.append(("GPU 안쪽 활동", 1.0, "비율", [(n, act[m], m != "sm_active") for m, n in names if m in act]))
         elif d["kind"] == "nvme":
             io = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in ("read", "write"))
             if io:
@@ -166,7 +168,7 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
                      f"{' stroke-dasharray=' + chr(39) + '4 3' + chr(39) if dashed else ''}></polyline>")
         st = _stats([v for _, v in pts])
         stats_lines.append(f"{name}: " + (f"평균 {st[0]:.3g} · p95 {st[1]:.3g} · 최대 {st[2]:.3g}" if st else "값 없음"))
-    for i, s in enumerate(stats_lines[:3]):
+    for i, s in enumerate(stats_lines[:4]):
         g.append(f"<text class=st x='{LABEL_W + PLOT_W + STAT_X + 60}' y='{y0 + 14 + 13 * i}'>{_e(s)}</text>")
     return "".join(g)
 

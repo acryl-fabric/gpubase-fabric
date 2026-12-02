@@ -10,8 +10,11 @@
 대응: DCGM GPU 번호 → PCI 주소는 `dcgmi discovery -l` 로 맺는다(nvidia-smi 번호와 같다고 가정하지 않는다).
 대응이 안 된 GPU 는 대상 gpu-dcgm:<번호> 로 기록한다.
 
-필드: 1009 PCITX(장치→호스트), 1010 PCIRX(호스트→장치)는 PCIe 헤더까지 센 B/s. 프로파일 모드는 1005 DRAMA
-(GPU 메모리 활동 0~1)와, 활성 NVLink 가 있는 GPU 가 있을 때 1011·1012(NVLink 송수신 B/s)를 더한다.
+필드: 1009 PCITX(장치→호스트), 1010 PCIRX(호스트→장치)는 PCIe 헤더까지 센 B/s. 프로파일 모드는 GPU 안쪽
+활동 비율(0~1)을 더한다: 1001 GRACT(그래픽·연산 엔진이 일한 시간), 1002 SMACT(SM 이 일한 비율), 1003 SMOCC
+(SM 에 올라간 워프 비율), 1004 TENSO(텐서 코어), 1005 DRAMA(GPU 메모리). 한 GPU 를 여러 작업이 나눠 쓸 때의
+간섭은 PCIe 가 아니라 여기에 나타난다. 활성 NVLink 가 있는 GPU 가 있으면 1011·1012(NVLink 송수신 B/s)도 더한다.
+이 필드들은 DCGM 프로파일링 묶음이 서로 달라 함께 모을 수 있다(RTX A6000 에서 확인).
 
 스트림
 - stdout·stderr 를 각각의 스레드가 끝까지 읽는다. 샘플 시각은 도착 시각(단조 시계)이다. DCGM 이 실제로 센
@@ -37,7 +40,12 @@ FIELDS = {  # 필드 id: (dmon 머리줄 이름, 지표, 방향, 단위, 배율,
     1011: ("NVLTX", "nvlink_tx", "tx", "GBps", 1e-9, "nvlink_total"),
     1012: ("NVLRX", "nvlink_rx", "rx", "GBps", 1e-9, "nvlink_total"),
     1005: ("DRAMA", "dram_active", None, "ratio", 1.0, None),
+    1001: ("GRACT", "gr_engine_active", None, "ratio", 1.0, None),
+    1002: ("SMACT", "sm_active", None, "ratio", 1.0, None),
+    1003: ("SMOCC", "sm_occupancy", None, "ratio", 1.0, None),
+    1004: ("TENSO", "tensor_active", None, "ratio", 1.0, None),
 }
+PROFILE_ACTIVITY = (1001, 1002, 1003, 1004, 1005)
 PROBE_TIMEOUT = 10.0
 MAX_FAILURES = 3
 
@@ -126,7 +134,8 @@ class GpuChannel(Channel):
             self.targets[gid] = b if b in known else f"gpu-dcgm:{gid}"
         links = {d["id"]: d["link"] for d in gpus}
         nvlink = any((d.get("gpu") or {}).get("nvlink_active") for d in gpus)
-        self.fids = [1009, 1010] + ([1005] if mode == "profile" else []) + ([1011, 1012] if mode == "profile" and nvlink else [])
+        self.fids = [1009, 1010] + (list(PROFILE_ACTIVITY) if mode == "profile" else []) + \
+            ([1011, 1012] if mode == "profile" and nvlink else [])
         r = env.run(self._cmd(100, count=4), PROBE_TIMEOUT)
         seen = {}
         if r.status == "ok":

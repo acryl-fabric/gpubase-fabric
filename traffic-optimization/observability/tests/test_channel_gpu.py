@@ -92,11 +92,34 @@ def test_probe_fields_by_mode(topo_env):
     assert ch._cmd(500) == ["dcgmi", "dmon", "-e", "1009,1010", "-d", "500"]
 
 
+# 두 번째 시험 노드(RTX A6000, 쉬는 중)의 실제 `dcgmi dmon -e 1001,1002,1003,1004,1005,1009,1010` 출력
+DMON_PROFILE = ("#Entity   GRACT        SMACT        SMOCC        TENSO        DRAMA        PCITX                       PCIRX\n"
+                "ID\n"
+                "GPU 0     0.000        0.000        0.000        0.000        0.000        72186836                    39631988\n"
+                "GPU 0     0.000        0.000        0.000        0.000        0.000        483323                      269643\n"
+                "GPU 0     0.000        0.000        0.000        0.000        0.000        471161                      276110\n")
+
+
+def test_profile_mode_adds_gpu_activity_ratios(topo_env):
+    disc = DISCOVERY.replace("00000000:4B:00.0", "00000000:CA:00.0")
+    env, topo = topo_env({"discovery": disc, "dmon": DMON_PROFILE})
+    ch = g.GpuChannel()
+    fields, avail = ch.probe(env, topo, "profile")
+    gpu0 = {f.metric: f for f in fields if f.target == "0000:31:00.0" and f.role == "value"}
+    assert set(gpu0) == {"pcie_to_host", "pcie_from_host", "gr_engine_active", "sm_active", "sm_occupancy",
+                         "tensor_active", "dram_active"}
+    assert (gpu0["sm_active"].unit, gpu0["sm_active"].kind, gpu0["sm_active"].scale) == ("ratio", "ratio", 1.0)
+    assert ch.fids[:7] == [1009, 1010, 1001, 1002, 1003, 1004, 1005]
+    p = g.DmonParser(ch.fids)
+    rows = [r for r in (p.feed(l) for l in DMON_PROFILE.splitlines()) if r]
+    assert rows[1] == (0, {1001: 0.0, 1002: 0.0, 1003: 0.0, 1004: 0.0, 1005: 0.0, 1009: 483323.0, 1010: 269643.0})
+
+
 def test_profile_adds_memory_activity_and_na_fields_are_unsupported(topo_env):
     env, topo = topo_env({"discovery": DISCOVERY, "dmon": DMON5})
     fields, avail = g.GpuChannel().probe(env, topo, "profile")
     gpu1 = {f.metric for f in fields if f.target == "0000:4b:00.0" and f.role == "value"}
-    assert gpu1 == {"dram_active"}                         # GPU 1 의 PCIe 는 N/A 만 왔다
+    assert gpu1 == {"dram_active"}                         # GPU 1 의 PCIe 는 N/A 만 왔다(SM 필드는 출력에 없다)
     assert ("0000:4b:00.0", "unsupported", "pcie_to_host") in {(a.target, a.status, a.metric) for a in avail}
     assert not any(f.metric.startswith("nvlink") for f in fields)     # 활성 NVLink 가 없다
 

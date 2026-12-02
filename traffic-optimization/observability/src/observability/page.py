@@ -14,7 +14,8 @@ run.json·topology.json·series.csv 만 읽는다. 끝난 실행의 페이지(�
 그린다.
 
 series.csv 는 수집 중에도 읽는다. 줄은 한 번에 쓰고 flush 하지만, 읽는 순간 마지막 줄이 덜 써졌을 수 있어
-줄바꿈으로 끝나지 않은 마지막 줄은 버린다. 구간을 주면 파일 끝에서부터 필요한 만큼만 읽는다.
+줄바꿈으로 끝나지 않은 마지막 줄은 버린다. 수집기는 칸 안에 줄바꿈을 쓰지 않으므로 줄 = 행이다. 열 수가
+맞지 않거나 tick_ms 가 정수가 아닌 행도 버린다. 구간을 주면 파일 끝에서부터 필요한 만큼만 읽는다.
 """
 import csv
 import io
@@ -65,7 +66,11 @@ def tail_rows(path, window_ms=None, chunk=CHUNK):
                 last, first = _tick(complete[-1]), _tick(complete[0])
                 if last is not None and first is not None and first < last - window_ms:
                     break
-    rows = [dict(zip(header, r)) for r in csv.reader(io.StringIO(b"\n".join(complete).decode("utf-8")))]
+    # 열 수가 헤더와 다르거나 tick_ms 가 정수가 아닌 줄(깨진 줄)은 버린다. 페이지 하나 때문에 그리기 전체가
+    # 실패하지 않게 하려는 것이다. 버린 줄은 그래프에서 빈 구간으로 보인다.
+    text = b"\n".join(complete).decode("utf-8", "replace")
+    rows = [dict(zip(header, r)) for r in csv.reader(io.StringIO(text))
+            if len(r) == len(header) and r[0].isdigit()]
     if window_ms is not None and rows:
         since = int(rows[-1]["tick_ms"]) - window_ms
         rows = [r for r in rows if int(r["tick_ms"]) >= since]

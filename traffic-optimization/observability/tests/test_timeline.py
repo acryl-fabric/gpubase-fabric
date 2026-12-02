@@ -326,3 +326,10 @@ def test_a_sub_second_refresh_never_becomes_zero(host, tmp_path):
     c, _ = run(env, tmp_path / "r", FakeTime(), duration_s=2)
     text = timeline.page(c.topo, c.run_doc(), [], "t", "s", refresh_s=0.2)
     assert "<meta http-equiv='refresh' content='1'>" in text
+
+
+def test_tail_rows_skips_broken_rows_instead_of_failing(tmp_path):
+    p = tmp_path / "s.csv"
+    p.write_text("tick_ms,t_end,v\n1000,x,1\n2000,x\nabc,x,3\n3000,x,3,extra\n4000,x,4\n\xff\xfe\n")
+    assert [r["tick_ms"] for r in page.tail_rows(str(p))] == ["1000", "4000"]
+    assert [r["tick_ms"] for r in page.tail_rows(str(p), window_ms=5000, chunk=8)] == ["1000", "4000"]

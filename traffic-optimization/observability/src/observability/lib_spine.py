@@ -119,10 +119,16 @@ def mlx5_snapshot(dev):
                 pass
     return snap
 
+ETHTOOL_TIMEOUT = 5.0   # 초. ethtool -S 는 보통 수십 ms 안에 끝난다
+
 def ethtool_pause(netdev):
     if not netdev:
         return {}
-    r = subprocess.run(["ethtool", "-S", netdev], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["ethtool", "-S", netdev], capture_output=True, text=True,
+                           timeout=ETHTOOL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"ethtool -S {netdev} 가 {ETHTOOL_TIMEOUT:g}초 안에 끝나지 않아 중단한다") from None
     return parse_pause(r.stdout)
 
 def parse_pause(text):
@@ -243,6 +249,9 @@ def main():
                 break
     except KeyboardInterrupt:
         pass
+    except RuntimeError as e:      # perf·ethtool 이 멈추거나 실패: 0 을 쓰며 계속하지 않는다
+        print(e, file=sys.stderr)
+        sys.exit(2)
     finally:
         if f:
             f.close()

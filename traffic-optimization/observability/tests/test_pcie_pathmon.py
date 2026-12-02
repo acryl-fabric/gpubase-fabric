@@ -100,6 +100,57 @@ def test_upi_bytes_per_flit_can_be_set_from_the_environment(sysfs, monkeypatch):
     assert pm._upi_sample(1.0) == pytest.approx(1000 * 8 / 1e9)
 
 
+# --------------------------------------------------------------------------- perf 실행
+
+class _Done:
+    def __init__(self, returncode, stderr):
+        self.returncode, self.stderr, self.stdout = returncode, stderr, ""
+
+
+def test_perf_stat_gives_up_instead_of_blocking(monkeypatch):
+    """perf 가 멈추면 수집 루프가 무한히 기다리지 않는다."""
+    seen = {}
+
+    def stuck(cmd, **kw):
+        seen.update(kw)
+        raise pm.subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(pm.subprocess, "run", stuck)
+    with pytest.raises(RuntimeError, match="끝나지 않아"):
+        pm._perf_stat(["cycles"], 0.5)
+    assert seen["timeout"] == 0.5 + pm.PERF_TIMEOUT_MARGIN
+
+
+def test_perf_stat_raises_when_perf_fails_for_another_reason(monkeypatch):
+    """종료 코드를 보지 않으면 실패한 실행의 빈 출력이 0 으로 읽힌다(실측: 없는 이벤트는 129)."""
+    monkeypatch.setattr(pm.subprocess, "run",
+                        lambda cmd, **kw: _Done(129, "event syntax error: 'x'\n"))
+    with pytest.raises(RuntimeError, match="종료 코드 129"):
+        pm._perf_stat(["x"], 0.1)
+
+
+def test_perf_stat_leaves_permission_errors_to_the_caller(monkeypatch):
+    denied = "Error:\nAccess to performance monitoring is limited.\nperf_event_paranoid setting is 4\n"
+    monkeypatch.setattr(pm.subprocess, "run", lambda cmd, **kw: _Done(255, denied))
+    assert pm._perf_stat(["x"], 0.1) == denied
+
+
+def test_main_stops_with_a_message_when_perf_fails(monkeypatch, capsys):
+    path = {"label": "GPU", "bdf": "0000:31:00.0", "numa": 0, "die": 0, "stack": 3,
+            "port": 2, "cap_gbps": 31.5, "name": ""}
+    monkeypatch.setattr(pm, "discover_paths", lambda: [path])
+
+    def stuck(paths, interval):
+        raise RuntimeError("perf stat 이 11초 안에 끝나지 않아 중단한다")
+
+    monkeypatch.setattr(pm, "sample_once", stuck)
+    monkeypatch.setattr("sys.argv", ["pcie_pathmon", "--once"])
+    with pytest.raises(SystemExit) as e:
+        pm.main()
+    assert e.value.code == 2
+    assert "끝나지 않아" in capsys.readouterr().err
+
+
 # --------------------------------------------------------------------------- IIO scale 보정
 
 ICE_LAKE, SAPPHIRE_RAPIDS, SKYLAKE = 0x6A, 0x8F, 0x55

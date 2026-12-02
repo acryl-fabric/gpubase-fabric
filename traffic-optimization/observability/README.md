@@ -151,6 +151,7 @@ Ice Lake·Sapphire Rapids 계열 CPU의 IIO `bw_in` 카운터는 32바이트마�
 **지원 범위**
 
 - PCIe 경로, 메모리, 소켓 간 대역폭은 Intel Xeon Scalable의 uncore PMU가 있어야 읽힌다. IIO PMU가 없는 노드(AMD, 클라이언트 CPU)에서는 `pcie_pathmon`과 `lib_spine`이 종료 코드 2로 끝난다.
+- `perf`가 측정 간격보다 10초 넘게 끝나지 않거나 권한 거부가 아닌 이유로 실패하면, 또는 `ethtool -S`가 5초 안에 끝나지 않으면 `pcie_pathmon`과 `lib_spine`은 안내와 함께 종료 코드 2로 끝난다. 0으로 채운 행을 쓰며 계속하지 않는다.
 - 실장비로 확인한 환경은 한 가지다: Ice Lake-SP 2소켓, 커널 5.15, perf 5.15, DCGM 4.2.2, NVIDIA A100, ConnectX-6(mlx5), Python 3.12. perf 권한은 `kernel.perf_event_paranoid=-1`로 확인했고 `CAP_PERFMON` 방식은 확인하지 않았다.
 - Skylake-SP 계열에서 보정하지 않는 것은 커널 소스의 단위 정의를 따른 것이고 실장비로 확인하지는 않았다.
 

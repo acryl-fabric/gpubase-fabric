@@ -262,14 +262,27 @@ def iio_gbps(val, unit, interval):
         return val * 1024 * 1024 / 1e9 / interval
     return val / 1e9 / interval
 
+PERF_TIMEOUT_MARGIN = 10.0   # perf stat 이 interval 보다 이만큼 더 걸리면 멈춘 것으로 본다
+
 def _perf_stat(events, interval, per_socket=True):
-    """perf stat -a -x, 를 interval 초 실행하고 출력 텍스트(stderr)를 반환."""
+    """perf stat -a -x, 를 interval 초 실행하고 출력 텍스트(stderr)를 반환.
+    권한 거부는 출력 그대로 돌려준다(호출한 쪽이 안내한다). perf 가 멈추거나 다른 이유로
+    실패하면 RuntimeError: 수집 루프가 무한히 기다리거나 빈 출력을 0 으로 읽지 않게."""
     cmd = ["perf", "stat", "-a"] + (["--per-socket"] if per_socket else []) + ["-x", ","]
     # 콤마 조인 금지: 이벤트마다 -e 따로. (UPI 등 이벤트 내부 콤마와 구분자 충돌 회피)
     for e in events:
         cmd += ["-e", e]
     cmd += ["sleep", str(interval)]
-    return subprocess.run(cmd, capture_output=True, text=True).stderr  # perf stat -x 는 stderr
+    limit = interval + PERF_TIMEOUT_MARGIN
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"perf stat 이 {limit:g}초 안에 끝나지 않아 중단한다") from None
+    out = r.stderr  # perf stat -x 는 stderr
+    if r.returncode != 0 and not _perf_denied(out):
+        last = (out.strip().splitlines() or ["(출력 없음)"])[-1]
+        raise RuntimeError(f"perf stat 실패(종료 코드 {r.returncode}): {last}")
+    return out
 
 def _perf_denied(out):
     return "perf_event_paranoid" in out or "Permission" in out or "Access" in out
@@ -440,7 +453,11 @@ def main():
         return
 
     if args.prometheus:
-        _serve_prometheus(paths, args.prometheus, args.interval, args.prometheus_addr)
+        try:
+            _serve_prometheus(paths, args.prometheus, args.interval, args.prometheus_addr)
+        except RuntimeError as e:
+            print(e, file=sys.stderr)
+            sys.exit(2)
         return
 
     csv_f = open(args.csv, "a") if args.csv else None
@@ -465,6 +482,9 @@ def main():
                 break
     except KeyboardInterrupt:
         pass
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        sys.exit(2)
     finally:
         if csv_f:
             csv_f.close()

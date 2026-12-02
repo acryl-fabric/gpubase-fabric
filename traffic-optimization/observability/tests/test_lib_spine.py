@@ -229,6 +229,31 @@ def test_defaults_come_from_gpubase_fabric_environment_variables(node, sysfs, mo
     assert seen == {"netdev": "bond0", "interval": 0.05}
 
 
+def test_main_stops_instead_of_recording_zeros_when_perf_fails(node, monkeypatch, tmp_path, capsys):
+    """perf 가 멈추거나 실패하면 0 으로 채운 행을 쓰며 계속하지 않는다."""
+    def stuck(events, interval, per_socket=True):
+        raise RuntimeError("perf stat 이 10.2초 안에 끝나지 않아 중단한다")
+
+    monkeypatch.setattr(ls, "_perf_stat", stuck)
+    monkeypatch.setattr(ls, "ethtool_pause", lambda netdev: {})
+    out = tmp_path / "spine.csv"
+    monkeypatch.setattr("sys.argv", ["lib_spine", "--once", "--dev", "", "--csv", str(out)])
+    with pytest.raises(SystemExit) as e:
+        ls.main()
+    assert e.value.code == 2
+    assert "끝나지 않아" in capsys.readouterr().err
+    assert out.read_text() == ""
+
+
+def test_ethtool_pause_gives_up_instead_of_blocking(monkeypatch):
+    def stuck(cmd, **kw):
+        raise ls.subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(ls.subprocess, "run", stuck)
+    with pytest.raises(RuntimeError, match="ethtool -S ens1f0np0"):
+        ls.ethtool_pause("ens1f0np0")
+
+
 def test_parse_pause_keeps_pause_counters_only():
     text = ("NIC statistics:\n"
             "     rx_packets: 100\n"

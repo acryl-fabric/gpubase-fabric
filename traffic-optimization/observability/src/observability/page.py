@@ -1,0 +1,91 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""실행 폴더에서 페이지를 그린다: 위 토폴로지·용량, 아래 타임라인.
+
+디스크의 run.json·topology.json·series.csv 만 읽는다. 끝난 실행의 페이지(실행 전체 또는 마지막 구간)를
+그리고, 수집 중인 폴더도 그 시점까지 그린다.
+
+series.csv 는 수집 중에도 읽는다. 줄은 한 번에 쓰고 flush 하지만, 읽는 순간 마지막 줄이 덜 써졌을 수 있어
+줄바꿈으로 끝나지 않은 마지막 줄은 버린다. 구간을 주면 파일 끝에서부터 필요한 만큼만 읽는다.
+"""
+import csv
+import io
+import json
+import os
+import sys
+
+from . import timeline
+from .run import write_atomic
+
+CHUNK = 1 << 20
+
+
+def tail_rows(path, window_ms=None, chunk=CHUNK):
+    """series.csv → [줄 dict]. window_ms 를 주면 마지막 완전한 줄의 tick_ms 에서 그만큼 전까지만."""
+    with open(path, "rb") as f:
+        header_line = f.readline()
+        body0 = f.tell()
+        size = f.seek(0, os.SEEK_END)
+        if not header_line.endswith(b"\n"):
+            return []
+        header = next(csv.reader([header_line.decode("utf-8")]))
+        pos, buf = size, b""
+        while True:
+            start = body0 if window_ms is None else max(body0, pos - chunk)
+            f.seek(start)
+            buf = f.read(pos - start) + buf
+            pos = start
+            lines = buf.split(b"\n")
+            complete = lines[:-1]                    # 마지막 조각은 줄바꿈 전(덜 쓴 줄이거나 빈 문자열)
+            if pos > body0 and complete:
+                complete = complete[1:]              # 첫 조각은 줄 중간에서 시작했을 수 있다
+            if window_ms is None or pos <= body0:
+                break
+            if complete:
+                last, first = _tick(complete[-1]), _tick(complete[0])
+                if last is not None and first is not None and first < last - window_ms:
+                    break
+    rows = [dict(zip(header, r)) for r in csv.reader(io.StringIO(b"\n".join(complete).decode("utf-8")))]
+    if window_ms is not None and rows:
+        since = int(rows[-1]["tick_ms"]) - window_ms
+        rows = [r for r in rows if int(r["tick_ms"]) >= since]
+    return rows
+
+
+def _tick(line):
+    head = line.split(b",", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
+def _span(s):
+    return f"{s // 60:g}분" if s % 60 == 0 else f"{s:g}초"
+
+
+def render_run(out, window_s=None, refresh_s=None):
+    """실행 폴더 → 페이지 HTML. refresh_s 를 주면 수집 중 페이지(스스로 새로고침)."""
+    with open(os.path.join(out, "topology.json"), encoding="utf-8") as f:
+        topo = json.load(f)
+    with open(os.path.join(out, "run.json"), encoding="utf-8") as f:
+        run = json.load(f)
+    rows = tail_rows(os.path.join(out, "series.csv"), None if window_s is None else int(window_s * 1000))
+    if refresh_s:
+        sub = f"수집 중 — 최근 {_span(window_s)}, {refresh_s:g}초마다 갱신" if window_s else f"수집 중 — {refresh_s:g}초마다 갱신"
+    elif run.get("status") == "running":
+        sub = "수집 중 — 이 시점까지"
+    else:
+        sub = f"수집 끝 — 마지막 {_span(window_s)}" if window_s else "실행 전체"
+    return timeline.page(topo, run, rows, f"노드 모니터링 — {run.get('node')}", sub, refresh_s=refresh_s)
+
+
+def cmd_page(args):
+    for name in ("run.json", "topology.json", "series.csv"):
+        if not os.path.exists(os.path.join(args.run, name)):
+            print(f"{args.run}: {name} 가 없다(collect 의 실행 폴더가 아니다)", file=sys.stderr)
+            return 2
+    write_atomic(args.html, render_run(args.run, args.window, args.refresh))
+    return 0

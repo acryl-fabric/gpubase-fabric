@@ -10,6 +10,7 @@
   topo      노드의 PCIe 토폴로지(텍스트, JSON, HTML)
   collect   통합 수집(실행 폴더에 시계열과 열 사전)
   watch     터미널 실시간 화면(파일 없음)
+  page      실행 폴더의 페이지(위 토폴로지·용량, 아래 타임라인)
 """
 import argparse
 import sys
@@ -126,7 +127,20 @@ def parser():
     w.add_argument("--node", help="화면에 적을 노드 이름")
     w.add_argument("--once", action="store_true", help="한 번 보이고 끝낸다(화면을 지우지 않는다)")
     w.set_defaults(func=_watch)
+
+    p = sub.add_parser("page", help="실행 폴더의 페이지", description="collect 의 실행 폴더로 페이지(위 토폴로지·용량, 아래 "
+                       "타임라인)를 그린다. 수집 중인 폴더도 된다")
+    p.add_argument("run", metavar="DIR", help="collect 의 실행 폴더")
+    p.add_argument("--html", required=True, metavar="FILE", help="쓸 HTML 파일")
+    p.add_argument("--window", type=float, metavar="SEC", help="마지막 줄에서 이만큼 전까지만(기본 실행 전체)")
+    p.add_argument("--refresh", type=float, metavar="SEC", help="이 주기로 스스로 새로고침하는 수집 중 페이지로 그린다")
+    p.set_defaults(func=_page)
     return ap
+
+
+def _page(args, env=None):
+    from .page import cmd_page
+    return cmd_page(args)
 
 
 def _watch(args, env=None):

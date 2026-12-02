@@ -1,0 +1,214 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""타임라인 페이지: 위는 토폴로지와 링크 용량, 아래는 장치·경로별 시간축 활용률(스크립트 없음).
+
+줄 순서는 토폴로지 맨 아래 행의 장치 순서, 그다음 노드 신호. 링크 바이트 그래프의 높이는 그 링크의 용량이라
+높이가 곧 활용률이다(범위가 PCIe 와 다른 값은 "추정"). 픽셀 칸마다 평균 선과 최소~최대 띠로 줄여 긴 구간도
+같은 폭에 그린다. 오른쪽에 그 구간의 평균·p95·최대.
+
+모니터링(collect --html)은 최근 창으로 주기적으로 다시 쓰고 페이지가 스스로 새로고침한다. 프로파일 보고서는
+실행 전체로 한 번 쓴다.
+"""
+import html
+import time
+
+from . import topology_html
+
+PLOT_W, STRIP_H, LABEL_W, STAT_X = 860, 58, 230, 40
+COLORS = {"gpu": "#2e7d32", "rnic": "#1565c0", "nic": "#4f7fae", "nvme": "#c96a12", "node": "#6a4fb3"}
+
+
+def _e(s):
+    return html.escape(str(s), quote=True)
+
+
+def _num(v):
+    if v in ("", None):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+# --------------------------------------------------------------------------- 무엇을 그릴까
+
+def _series(columns, pick):
+    """열 사전에서 조건에 맞는 값 열들 → [(열, 열 사전 항목)]."""
+    return [(c["col"], c) for c in columns if c.get("role") == "value" and pick(c)]
+
+
+def strips(topo, columns):
+    """→ [(제목, 부제, 종류 색, [차트])]. 차트 = (이름, y 최대(None=자동), 단위, [(이름, 열, 점선, 비율환산)])."""
+    out = []
+    links = {l["id"]: l for l in topo["links"]}
+    for d in topo["devices"]:
+        if d.get("physfn") or d["kind"] not in ("gpu", "nic", "nvme"):
+            continue
+        cap = (links.get(d["link"]) or {}).get("cap_GBps")
+        kind = "rnic" if d["kind"] == "nic" and d.get("rdma") else d["kind"]
+        charts = []
+        if d["kind"] == "gpu":
+            pc = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in ("pcie_to_host", "pcie_from_host"))
+            if pc:
+                charts.append(("PCIe (헤더 포함)", cap, "GB/s", [("장치→호스트" if c["direction"] == "to_host" else "호스트→장치",
+                                                                col, c["direction"] != "to_host") for col, c in pc]))
+            nv = _series(columns, lambda c: c["target"] == d["id"] and c["metric"].startswith("nvlink_"))
+            if nv:
+                charts.append(("NVLink", None, "GB/s", [(c["metric"].split("_")[1], col, c["metric"].endswith("rx")) for col, c in nv]))
+            dr = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] == "dram_active")
+            if dr:
+                charts.append(("메모리 활동", 1.0, "비율", [("활동", col, False) for col, _ in dr]))
+        elif d["kind"] == "nvme":
+            io = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in ("read", "write"))
+            if io:
+                charts.append(("읽기·쓰기 (데이터만, 추정)", cap, "GB/s",
+                               [("읽기" if c["metric"] == "read" else "쓰기", col, c["metric"] == "write") for col, c in io]))
+        else:
+            ports = set(d.get("rdma_ports") or [])
+            nets = set(d.get("netdevs") or [])
+            rd = _series(columns, lambda c: c["target"] in ports and c["metric"] in ("rx", "tx"))
+            if rd:
+                charts.append(("RDMA 바이트 (추정)", cap, "GB/s", [(c["metric"], col, c["metric"] == "tx") for col, c in rd]))
+            nb = _series(columns, lambda c: c["target"] in nets and c["metric"] in ("rx", "tx", "rx_phy", "tx_phy"))
+            if nb:
+                charts.append(("netdev·포트 바이트 (추정)", cap, "GB/s", [(c["metric"], col, c["metric"].startswith("tx")) for col, c in nb]))
+            ev = _series(columns, lambda c: (c["target"] in nets and c["channel"] == "pause" and c["dims"].get("measure") == "frames")
+                         or (c["target"] in ports and c["metric"] in ("cnp_sent", "cnp_handled")))
+            if ev:
+                charts.append(("pause·CNP (초당)", None, "/s", [(c["metric"].replace("_frames", ""), col, False) for col, c in ev]))
+        if charts:
+            refs = " ".join([r.split(":", 1)[1] for r in (d.get("netdevs") or []) + (d.get("rdma_ports") or [])]
+                            + (d.get("block_devices") or []))
+            name = (d.get("gpu") or {}).get("name") or d.get("model") or ""
+            out.append((f"{ {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]} {d['id'][5:]}",
+                        (refs + "  " + name)[:44].strip(), kind, charts))
+    psi = _series(columns, lambda c: c["target"] == "node" and c["metric"].startswith("psi_") and c["metric"].endswith("_some"))
+    if psi:
+        out.append(("노드 압박 (PSI)", "멈춘 시간 비율", "node", [("some", None, "%", [(c["metric"][4:-5], col, False) for col, c in psi])]))
+    remote = _series(columns, lambda c: c["target"].startswith("numa:") and c["metric"] == "other_node")
+    if remote:
+        out.append(("NUMA 원격 할당", "다른 노드에 놓인 페이지(초당)", "node",
+                    [("other_node", None, "/s", [(c["target"].replace(":", " "), col, False) for col, c in remote])]))
+    return out
+
+
+# --------------------------------------------------------------------------- 그리기
+
+def _stats(vals):
+    v = sorted(x for x in vals if x is not None)
+    if not v:
+        return None
+    p95 = v[min(len(v) - 1, int(round(0.95 * (len(v) - 1))))]
+    return sum(v) / len(v), p95, v[-1]
+
+
+def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
+    """한 차트. per_window: {열: [창 길이(초)]} — 증가량을 초당으로 바꿀 때 쓴다."""
+    h = STRIP_H - 14
+    g = [f"<text class=s x='{LABEL_W - 8}' y='{y0 + 14}' text-anchor='end'>{_e(title)}</text>",
+         f"<rect class='plot' x='{LABEL_W}' y='{y0 + 4}' width='{PLOT_W}' height='{h}'></rect>",
+         f"<line class='grid' x1='{LABEL_W}' x2='{LABEL_W + PLOT_W}' y1='{y0 + 4 + h / 2:.1f}' y2='{y0 + 4 + h / 2:.1f}'></line>"]
+    data = []
+    for name, col, dashed in series:
+        pts = []
+        for r in rows:
+            v = _num(r.get(col))
+            if v is not None and per_window and col in per_window:
+                w = per_window[col](r)
+                v = v / w if w else None
+            pts.append((r["_t"], v))
+        data.append((name, col, dashed, pts))
+    top = ymax
+    if top is None:
+        top = max([v for _, _, _, p in data for _, v in p if v is not None] + [0]) * 1.15 or 1.0
+    g.append(f"<text class=ax x='{LABEL_W + PLOT_W + 4}' y='{y0 + 12}'>{top:.3g} {_e(unit)}{' (용량)' if ymax and unit == 'GB/s' else ''}</text>"
+             f"<text class=ax x='{LABEL_W + PLOT_W + 4}' y='{y0 + h + 4}'>0</text>")
+    span = max(t1 - t0, 1e-9)
+    stats_lines = []
+    for name, col, dashed, pts in data:
+        cols = {}
+        for t, v in pts:
+            if v is None:
+                continue
+            x = int((t - t0) / span * (PLOT_W - 1))
+            cols.setdefault(x, []).append(v)
+        y = lambda v: y0 + 4 + h - min(max(v, 0), top) / top * h
+        if cols:
+            xs = sorted(cols)
+            band = [f"{LABEL_W + x},{y(max(cols[x])):.1f}" for x in xs] + [f"{LABEL_W + x},{y(min(cols[x])):.1f}" for x in reversed(xs)]
+            line = [f"{LABEL_W + x},{y(sum(cols[x]) / len(cols[x])):.1f}" for x in xs]
+            g.append(f"<polygon points='{' '.join(band)}' fill='{color}' opacity='0.15'></polygon>")
+            g.append(f"<polyline points='{' '.join(line)}' fill='none' stroke='{color}' stroke-width='1.6'"
+                     f"{' stroke-dasharray=' + chr(39) + '4 3' + chr(39) if dashed else ''}></polyline>")
+        st = _stats([v for _, v in pts])
+        stats_lines.append(f"{name}: " + (f"평균 {st[0]:.3g} · p95 {st[1]:.3g} · 최대 {st[2]:.3g}" if st else "값 없음"))
+    for i, s in enumerate(stats_lines[:3]):
+        g.append(f"<text class=st x='{LABEL_W + PLOT_W + STAT_X + 60}' y='{y0 + 14 + 13 * i}'>{_e(s)}</text>")
+    return "".join(g)
+
+
+def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None):
+    """rows: series.csv 의 줄(dict). 시간축은 tick_ms."""
+    rows = [dict(r, _t=int(r["tick_ms"]) / 1000) for r in rows if r.get("tick_ms") not in (None, "")]
+    if not rows:
+        return "<p class=note>아직 수집된 줄이 없다.</p>"
+    t0 = (t0_ms / 1000) if t0_ms else rows[0]["_t"]
+    t1 = (t1_ms / 1000) if t1_ms else rows[-1]["_t"]
+    by_col = {c["col"]: c for c in columns}
+
+    def window_s(col):
+        g = by_col[col]["group"]
+
+        def f(r):
+            a, b = _num(r.get(f"win.{g}.start_ms")), _num(r.get(f"win.{g}.end_ms"))
+            return (b - a) / 1000 if a is not None and b is not None and b > a else None
+        return f
+    per_window = {c["col"]: window_s(c["col"]) for c in columns if c.get("role") == "value" and c.get("kind") == "increment"}
+    parts, y = [], 0
+    for title, sub, kind, charts in strips(topo, columns):
+        parts.append(f"<text class=t x='8' y='{y + 16}'>{_e(title)}</text><text class=s x='8' y='{y + 31}'>{_e(sub)}</text>")
+        for ch in charts:
+            name, ymax, unit, series = ch
+            parts.append(_chart(y, name, ymax, unit, series, rows, t0, t1, COLORS[kind], per_window))
+            y += STRIP_H
+        y += 10
+    # 시간축(이 서버의 현지 시각)
+    span = max(t1 - t0, 1)
+    step = next(s for s in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10 ** 9) if span / s <= 10)
+    first = (int(t0) // step + 1) * step
+    for s in range(first, int(t1) + 1, step):
+        x = LABEL_W + (s - t0) / span * (PLOT_W - 1)
+        parts.append(f"<line class='grid' x1='{x:.1f}' x2='{x:.1f}' y1='{y}' y2='{y + 6}'></line>"
+                     f"<text class=ax x='{x:.1f}' y='{y + 18}' text-anchor='middle'>{time.strftime('%H:%M:%S', time.localtime(s))}</text>")
+    y += 26
+    w = LABEL_W + PLOT_W + STAT_X + 420
+    return (f"<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{y}' viewBox='0 0 {w} {y}' role='img' "
+            f"aria-label='장치별 타임라인'>{''.join(parts)}</svg>")
+
+
+CSS = """
+.plot{fill:#fafbfc;stroke:#d5dae0}.grid{stroke:#e3e7ec;stroke-dasharray:3 3}
+svg .st{font-size:11px;fill:#33404d}svg .ax{font-size:10.5px;fill:#5b6876}
+.meta{font-size:13px;color:#4b5560;margin:0 0 8px}.meta b{color:#1d232b}
+"""
+
+
+def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=None):
+    """토폴로지(위) + 타임라인(아래). refresh_s 를 주면 그 주기로 스스로 새로고침한다(모니터링)."""
+    meta = (f"<meta http-equiv='refresh' content='{int(refresh_s)}'>" if refresh_s else "")
+    info = (f"<p class=meta>노드 <b>{_e(run.get('node'))}</b> · 모드 <b>{_e(run.get('mode'))}</b> · 간격 "
+            f"<b>{run.get('interval_ms')} ms</b> · 상태 <b>{_e(run.get('status'))}</b> · 줄 {len(rows)}</p>")
+    return (f"<!doctype html><html lang=ko><meta charset=utf-8>{meta}<meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>{_e(title)}</title><style>{topology_html.CSS}{CSS}</style><body><h1>{_e(title)}</h1>"
+            f"<p class=sub>{_e(subtitle)}</p>{info}"
+            f"<div class=wrap>{topology_html.svg(topo)}</div>"
+            f"<h2>타임라인</h2><p class=sub>링크 바이트 그래프의 높이 = 링크 용량(높이가 곧 활용률), 가운데 점선 = 50%. "
+            f"실선 장치→호스트·수신·읽기, 점선 반대 방향. 옅은 띠 = 같은 픽셀 칸의 최소~최대. "
+            f"'추정'은 PCIe 가 아니라 장치가 본 데이터를 센 값. 시각은 이 서버의 현지 시각.</p>"
+            f"<div class=wrap>{timeline_svg(topo, run.get('columns', []), rows, t0_ms, t1_ms)}</div></body></html>")

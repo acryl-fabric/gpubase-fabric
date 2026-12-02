@@ -58,10 +58,10 @@ def _display_kind(d):
 
 
 def _short_name(d):
-    """상자에 넣을 모델 이름: nvidia-smi 의 GPU 이름 → lspci 의 장치 칸 → PCI 클래스."""
+    """상자에 넣을 모델 이름: nvidia-smi 의 GPU 이름 → lspci 의 장치 칸. 둘 다 없으면 비운다."""
     if d.get("gpu") and d["gpu"].get("name"):
         return d["gpu"]["name"]
-    return d.get("model") or d.get("class") or ""
+    return d.get("model") or ""
 
 
 def _tree(topo):

@@ -112,6 +112,9 @@ def parser():
     c.add_argument("--channels", metavar="LIST", help="쓸 채널(쉼표). 기본은 전부: link,rnic,pause,kernel,gpu")
     c.add_argument("--no-tools", action="store_true", help="토폴로지 덧붙이기에서 lspci·nvidia-smi 를 부르지 않는다")
     c.add_argument("--node", help="run.json 에 적을 노드 이름(기본 호스트 이름)")
+    c.add_argument("--html", metavar="FILE", help="모니터링 페이지(위 토폴로지·용량, 아래 최근 타임라인)를 주기적으로 다시 쓴다")
+    c.add_argument("--html-every", type=float, default=10, metavar="SEC", help="페이지를 다시 쓰는 주기(기본 10초)")
+    c.add_argument("--html-window", type=int, default=1800, metavar="SEC", help="페이지에 보일 최근 구간(기본 1800초)")
     c.set_defaults(func=_collect)
     return ap
 

@@ -31,6 +31,7 @@ import signal
 import socket
 import time
 import uuid
+from collections import deque
 
 from . import VERSION
 from . import topology as tp
@@ -42,6 +43,7 @@ from .channels.link import LinkChannel
 from .channels.pause import PauseChannel
 from .channels.rnic import RnicChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
+from . import timeline
 from .run import ColumnSet, dumps, write_atomic
 
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
@@ -89,7 +91,7 @@ class Events:
 
 class Collector:
     def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
-                 node=None, argv=None, clock=None, sleep=time.sleep):
+                 node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800):
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
@@ -100,6 +102,8 @@ class Collector:
         self.stopping = False
         self.status = "running"
         self.claimed = False
+        self.html, self.html_every_ms, self.html_window_s = html, int(html_every_s * 1000), html_window_s
+        self.recent = deque()
 
     # ------------------------------------------------------------------ 준비
     def prepare(self):
@@ -223,8 +227,13 @@ class Collector:
                     first = tick_ms
                 row = self.tick(tick_ms, skipped, prev)
                 if tick_ms != first:
-                    self._write_row([self._fmt(row.get(c)) for c in self.header])
+                    cells = [self._fmt(row.get(c)) for c in self.header]
+                    self._write_row(cells)
                     self.rows += 1
+                    if self.html:
+                        self._keep(tick_ms, cells)
+                        if tick_ms % self.html_every_ms < self.interval_ms:
+                            self.write_html(live=True)
                 skipped = grid.advance(self.clock.now())
                 if skipped:
                     self.events.add(tick_ms, "skipped_ticks", count=skipped)
@@ -240,6 +249,23 @@ class Collector:
             self.finish()
         return self.status
 
+    def _keep(self, tick_ms, cells):
+        self.recent.append(dict(zip(self.header, (str(c) for c in cells))))
+        while self.recent and int(self.recent[0]["tick_ms"]) < tick_ms - self.html_window_s * 1000:
+            self.recent.popleft()
+
+    def write_html(self, live):
+        """모니터링 페이지: 위 토폴로지·용량, 아래 최근 창의 타임라인. 수집 중에는 스스로 새로고침한다."""
+        doc = self.run_doc(None if live else self.clock.utc_ms(self.clock.now()))
+        sub = (f"수집 중 — 최근 {self.html_window_s // 60}분, {self.html_every_ms // 1000}초마다 갱신" if live
+               else "수집 끝 — 마지막 창")
+        try:
+            write_atomic(self.html, timeline.page(self.topo, doc, list(self.recent),
+                                                  f"노드 모니터링 — {doc['node']}", sub,
+                                                  refresh_s=self.html_every_ms // 1000 if live else None))
+        except OSError as e:
+            self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
+
     def finish(self):
         if not self.claimed:          # 점유하지 못했으면 아무것도 건드리지 않는다
             return
@@ -253,6 +279,8 @@ class Collector:
         if getattr(self, "events", None):
             self.events.close()
         if getattr(self, "columns", None) is not None:
+            if self.html and getattr(self, "events", None):
+                self.write_html(live=False)
             self.write_run_json(self.clock.utc_ms(self.clock.now()))
         lock = os.path.join(self.out, ".lock")
         if os.path.exists(lock):
@@ -276,7 +304,8 @@ def cmd_collect(args, env=None):
         return 2         # 실행 폴더를 만들기 전에 거부한다
     c = Collector(env, args.out, mode=args.mode, interval_ms=round(args.interval * 1000) if args.interval else None,
                   duration_s=args.duration, channels=names, tools=not args.no_tools, node=args.node,
-                  argv=getattr(args, "argv", None))
+                  argv=getattr(args, "argv", None), html=args.html, html_every_s=args.html_every,
+                  html_window_s=args.html_window)
     old = {s: signal.signal(s, c.stop) for s in (signal.SIGTERM,)}
     try:
         status = c.run()

@@ -68,6 +68,19 @@ def _real_ethtool(ifname):
     return read_stats(ifname)
 
 
+_perf = None
+
+
+def _real_perf():
+    global _perf
+    if _forbidden:
+        raise RealHostForbidden("테스트 중 실제 perf 카운터 열기")
+    if _perf is None:
+        from .perfev import RealPerf
+        _perf = RealPerf()
+    return _perf
+
+
 def _real_runner(cmd, timeout):
     if _forbidden:
         raise RealHostForbidden(f"테스트 중 실제 명령 실행: {cmd[0]}")
@@ -81,13 +94,14 @@ class HostEnv:
     호스트 기준이다. 그래서 모듈 코드는 가짜 트리인지 모른다.
     """
 
-    def __init__(self, root=None, runner=None, ethtool=None, popen=None):
+    def __init__(self, root=None, runner=None, ethtool=None, popen=None, perf=None):
         if root is None and runner is None and _forbidden:
             raise RealHostForbidden("테스트 중 실제 호스트용 HostEnv 를 만들었다")
         self.root = None if root is None else os.fspath(root).rstrip("/")
         self._runner = runner or _real_runner
         self._ethtool = ethtool or _real_ethtool
         self._popen = popen or _real_popen
+        self._perf = perf          # None 이면 실제 perf_event_open(처음 쓸 때 연다)
 
     def _p(self, path):
         if self.root is None:
@@ -152,3 +166,25 @@ class HostEnv:
     def ethtool_stats(self, ifname):
         """NIC 드라이버 통계 → (상태, {이름: 값}). `ethtool -S` 와 같은 값을 ioctl 로 읽는다."""
         return self._ethtool(ifname)
+
+    def _perf_impl(self):
+        return self._perf if self._perf is not None else _real_perf()
+
+    def perf_open(self, pmu_type, config, cpu):
+        """perf 카운터 하나를 연다 → (상태, 핸들). 상태: ok | denied | unsupported | error."""
+        impl = self._perf_impl()
+        try:
+            return "ok", impl.open(pmu_type, config, cpu)
+        except OSError as e:
+            from .perfev import status_of
+            return status_of(e.errno), None
+
+    def perf_read(self, handle):
+        """→ (값, 켜져 있던 시간 ns, 실제로 센 시간 ns). 실패하면 OSError."""
+        return self._perf_impl().read(handle)
+
+    def perf_close(self, handle):
+        try:
+            self._perf_impl().close(handle)
+        except OSError:
+            pass

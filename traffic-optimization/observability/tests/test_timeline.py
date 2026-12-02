@@ -5,36 +5,95 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""모니터링 페이지: collect --html 이 수집 중 다시 쓰고, 끝나면 새로고침 없이 마지막으로 쓴다.
+"""모니터링 페이지: collect --html 이 수집 중 별도 프로세스로 다시 쓰고, 끝나면 새로고침 없이 마지막으로 쓴다.
 page 명령과 series.csv 꼬리 읽기."""
+import json
 import re
 
 import pytest
 
 from observability import page, timeline
+from observability.run import write_atomic
 
 from test_collect import FakeTime, host, run      # noqa: F401  (host 는 fixture)
 
 
-def test_collect_writes_the_monitoring_page(host, tmp_path, monkeypatch):
-    h, env, stats = host
-    writes = []
-    orig = timeline.page
+class Done:
+    """끝난 페이지 프로세스 흉내."""
+    returncode, stderr = 0, None
 
-    def spy(*a, **kw):
-        writes.append(kw.get("refresh_s"))
-        return orig(*a, **kw)
-    monkeypatch.setattr(timeline, "page", spy)
-    page = tmp_path / "mon.html"
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_collect_writes_the_monitoring_page(host, tmp_path):
+    h, env, stats = host
+    calls = []
+
+    def render(out, html, window_s, refresh_s):           # 수집 중 페이지: 같은 함수를 그 자리에서 부른다
+        calls.append((window_s, refresh_s))
+        write_atomic(html, page.render_run(out, window_s, refresh_s))
+        assert "http-equiv='refresh' content='10'" in open(html).read()
+        return Done()
+    out, html = tmp_path / "r", tmp_path / "mon.html"
     ft = FakeTime()
-    c, status = run(env, tmp_path / "r", ft, duration_s=25, html=str(page), html_every_s=10)
-    assert writes[:-1] == [10] * (len(writes) - 1) and len(writes) >= 3     # 수집 중 10초마다
-    assert writes[-1] is None                                                # 끝: 새로고침 없음
-    text = page.read_text()
-    assert "http-equiv='refresh'" not in text and "상태 <b>finished</b>" in text
+    c, status = run(env, out, ft, duration_s=25, html=str(html), html_every_s=10, render=render)
+    assert calls == [(1800, 10.0)] * len(calls) and len(calls) >= 2               # 수집 중 10초마다
+    text = html.read_text()                                                       # 끝: 이 프로세스가 마지막 판
+    assert "http-equiv='refresh'" not in text and "상태 <b>finished</b>" in text and "수집 끝 — 마지막 30분" in text
     for title in ("RNIC 17:00.0", "NVMe 98:00.0", "노드 압박 (PSI)"):
         assert title in text
-    assert text.count("<svg") == 2                                           # 토폴로지 + 타임라인
+    assert text.count("<svg") == 2                                                # 토폴로지 + 타임라인
+
+
+def test_a_page_still_drawing_is_not_started_again_and_is_awaited_at_the_end(host, tmp_path):
+    h, env, stats = host
+    log = []
+
+    class Busy:
+        returncode, stderr = None, None
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            log.append(("wait", timeout))
+            self.returncode = 0
+            return 0
+    procs = []
+
+    def render(out, html, window_s, refresh_s):
+        procs.append(Busy())
+        return procs[-1]
+    ft = FakeTime()
+    c, status = run(env, tmp_path / "r", ft, duration_s=35, html=str(tmp_path / "p.html"), html_every_s=10, render=render)
+    assert status == "finished" and len(procs) == 1                 # 앞의 판이 안 끝나 다시 띄우지 않았다
+    assert log == [("wait", 30)]                                    # 끝낼 때 기다린 뒤 마지막 판
+    assert "상태 <b>finished</b>" in (tmp_path / "p.html").read_text()
+
+
+def test_a_failed_page_process_is_recorded_and_collection_goes_on(host, tmp_path):
+    import io as _io
+    h, env, stats = host
+
+    class Failed(Done):
+        returncode = 1
+
+        def __init__(self):
+            self.stderr = _io.BytesIO(b"Traceback ...\nValueError: broken\n")
+
+        def poll(self):
+            return 1
+    ft = FakeTime()
+    c, status = run(env, tmp_path / "r", ft, duration_s=25, html=str(tmp_path / "p.html"), html_every_s=10,
+                    render=lambda *a: Failed())
+    assert status == "finished"
+    ev = [json.loads(x) for x in open(tmp_path / "r" / "events.jsonl")]
+    errs = [e for e in ev if e["kind"] == "html_error"]
+    assert errs and errs[0]["returncode"] == 1 and errs[0]["error"].endswith("ValueError: broken")
 
 
 def test_live_page_refreshes_and_has_no_unquoted_self_closing_attributes(host, tmp_path):
@@ -77,26 +136,38 @@ def test_pause_is_one_series_per_direction_without_double_counting():
     assert timeline._pause_series(ixgbe, {"netdev:x"}) == [("rx pause", ["g_xoff", "p3_xoff"], False)]
 
 
-def test_a_slow_page_does_not_make_collection_skip_ticks(host, tmp_path, monkeypatch):
-    """*1 실험에서 100 ms 간격에 페이지를 5초마다 다시 쓰자 실행마다 틱을 6~17개 놓쳤다. 그리기를 수집
-    스레드에서 빼면 놓치지 않는다. 실제 시계로 돈다: 그리기 한 번에 0.3초, 간격 0.05초, 1.2초 동안."""
+def test_live_pages_are_drawn_by_a_separate_process_without_skipping_ticks(host, tmp_path, monkeypatch):
+    """*1 실험에서 페이지를 수집 프로세스의 스레드로 그리자 그리는 동안 GIL 을 쥐어 0.1초 간격에서 틱의 1.4%를
+    놓쳤다. 이제 수집 중 페이지는 실제로 별도 프로세스(python -m observability page)가 그린다. 실제 시계로 돈다."""
     import csv
-    import time as real_time
     from observability.collect import Collector
     h, env, stats = host
-    orig = timeline.page
+    spawned = []
+    orig = page.spawn
 
-    def slow(*a, **kw):
-        real_time.sleep(0.3)
+    def spy(*a, **kw):
+        spawned.append(a)
         return orig(*a, **kw)
-    monkeypatch.setattr(timeline, "page", slow)
-    out = tmp_path / "slow"
-    c = Collector(env, str(out), interval_ms=50, duration_s=1.2, channels=["link"], tools=False,
-                  html=str(tmp_path / "slow.html"), html_every_s=0.1)
+    monkeypatch.setattr(page, "spawn", spy)
+    out = tmp_path / "live"
+    c = Collector(env, str(out), interval_ms=50, duration_s=1.5, channels=["link"], tools=False,
+                  html=str(tmp_path / "live.html"), html_every_s=0.2)
     assert c.run() == "finished"
     rows = list(csv.DictReader(open(out / "series.csv")))
-    assert sum(int(r["skipped_ticks"]) for r in rows) <= 2       # 같은 스레드에서 그리면 10개 넘게 놓친다
-    assert "상태 <b>finished</b>" in (tmp_path / "slow.html").read_text()
+    assert spawned and sum(int(r["skipped_ticks"]) for r in rows) <= 2
+    assert not [x for x in open(out / "events.jsonl") if "html_error" in x]
+    assert "상태 <b>finished</b>" in (tmp_path / "live.html").read_text()
+
+
+def test_spawned_page_process_draws_a_live_page(host, tmp_path):
+    h, env, stats = host
+    ft = FakeTime()
+    run(env, tmp_path / "r", ft, duration_s=5)
+    p = page.spawn(str(tmp_path / "r"), str(tmp_path / "x.html"), 60, 10)
+    assert p.wait(timeout=60) == 0, p.stderr.read()
+    p.stderr.close()
+    text = (tmp_path / "x.html").read_text()
+    assert "<meta http-equiv='refresh' content='10'>" in text and "수집 중 — 최근 1분, 10초마다 갱신" in text
 
 
 def test_page_command_draws_a_finished_run(host, tmp_path):

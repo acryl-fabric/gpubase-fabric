@@ -21,7 +21,9 @@
   status=skip, 값·창 열은 빈 칸이다.
 - 묶음의 창 = 직전 성공 읽기 ~ 이번 읽기(스냅샷 읽기 중앙 시각). 읽기가 실패하면 창이 비고, 다음 성공
   읽기의 창이 그만큼 길다.
-- 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → run.json 최종 상태 → .lock 삭제.
+- 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → run.json 최종 상태 → (--html) 마지막 페이지 → .lock 삭제.
+- --html: 수집 중에는 페이지를 별도 프로세스(page.spawn)가 실행 폴더를 읽어 그린다. 수집 프로세스는 그리지
+  않는다(GIL 을 나누면 0.1초 간격에서 틱을 놓친다).
 """
 import csv
 import io
@@ -29,10 +31,8 @@ import json
 import os
 import signal
 import socket
-import threading
 import time
 import uuid
-from collections import deque
 
 from . import VERSION
 from . import topology as tp
@@ -44,12 +44,13 @@ from .channels.link import LinkChannel
 from .channels.pause import PauseChannel
 from .channels.rnic import RnicChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
-from . import timeline
+from . import page
 from .run import ColumnSet, dumps, write_atomic
 
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
 DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
 EVENTS_MAX = 10000
+PAGE_WAIT_S = 30          # 끝낼 때 수집 중 페이지 프로세스를 기다리는 상한
 CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel, "gpu": GpuChannel}
 
 
@@ -101,11 +102,15 @@ class NullEvents:
 
 
 class Collector:
-    """out=None 이면 파일을 만들지 않고 줄마다 on_row(줄 dict) 만 부른다(watch)."""
+    """out=None 이면 파일을 만들지 않고 줄마다 on_row(줄 dict) 만 부른다(watch). 이때 --html 은 쓰지 않는다.
+
+    render(out, html, window_s, refresh_s) → 프로세스 비슷한 것(poll, wait, kill, returncode, stderr):
+    수집 중 페이지를 그린다. 기본은 page.spawn(별도 프로세스). 테스트가 바꿔 넣는다.
+    """
 
     def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
                  node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800,
-                 on_row=None, max_rows=None):
+                 on_row=None, max_rows=None, render=None):
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
@@ -117,9 +122,9 @@ class Collector:
         self.status = "running"
         self.claimed = False
         self.html, self.html_every_ms, self.html_window_s = html, int(html_every_s * 1000), html_window_s
-        self.recent = deque()
         self.on_row, self.max_rows = on_row, max_rows
-        self._render = None          # 페이지를 그리는 스레드(수집 루프를 막지 않는다)
+        self.render = render or page.spawn
+        self._render = None          # 수집 중 페이지를 그리는 프로세스
 
     # ------------------------------------------------------------------ 준비
     def prepare(self):
@@ -255,10 +260,8 @@ class Collector:
                         self.on_row(row)
                     if self.max_rows and self.rows >= self.max_rows:
                         break
-                    if self.html:
-                        self._keep(tick_ms, cells)
-                        if tick_ms % self.html_every_ms < self.interval_ms:
-                            self.write_html(live=True)
+                    if self.html and self.out is not None and tick_ms % self.html_every_ms < self.interval_ms:
+                        self.write_html(live=True)
                 skipped = grid.advance(self.clock.now())
                 if skipped:
                     self.events.add(tick_ms, "skipped_ticks", count=skipped)
@@ -274,39 +277,48 @@ class Collector:
             self.finish()
         return self.status
 
-    def _keep(self, tick_ms, cells):
-        self.recent.append(dict(zip(self.header, (str(c) for c in cells))))
-        while self.recent and int(self.recent[0]["tick_ms"]) < tick_ms - self.html_window_s * 1000:
-            self.recent.popleft()
+    def _reap(self, wait_s=None):
+        """앞의 페이지 프로세스가 끝났으면 거둔다(실패면 events 에 남긴다). 아직 돌고 있으면 False."""
+        p = self._render
+        if p is None:
+            return True
+        if wait_s is not None:
+            try:
+                p.wait(timeout=wait_s)
+            except Exception:
+                p.kill()
+                p.wait()
+        if p.poll() is None:
+            return False
+        err = p.stderr.read().decode("utf-8", "replace") if getattr(p, "stderr", None) else ""
+        if getattr(p, "stderr", None):
+            p.stderr.close()
+        if p.returncode:
+            self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", returncode=p.returncode,
+                            error=err.strip()[-500:])
+        self._render = None
+        return True
 
     def write_html(self, live):
-        """모니터링 페이지: 위 토폴로지·용량, 아래 최근 창의 타임라인. 수집 중에는 스스로 새로고침한다.
+        """모니터링 페이지: 위 토폴로지·용량, 아래 최근 창의 타임라인.
 
-        수집 중에는 별도 스레드에서 그린다. 그리는 데 틱 간격보다 오래 걸려도(최근 창이 길고 간격이 짧을 때)
-        틱을 놓치지 않게 하려는 것이다. 앞의 그리기가 아직 끝나지 않았으면 이번 갱신은 건너뛴다.
-        끝낼 때는 앞의 그리기를 기다린 뒤 마지막 판을 이 스레드에서 쓴다.
+        수집 중(live)에는 별도 프로세스를 띄워 그리고 기다리지 않는다. 앞의 프로세스가 아직 돌고 있으면 이번
+        갱신은 건너뛴다. 끝낼 때는 앞의 프로세스를 기다린 뒤(그 판이 마지막 판을 덮지 않게) 마지막 판을 이
+        프로세스에서 디스크의 실행 폴더로 그린다.
         """
-        doc = self.run_doc(None if live else self.clock.utc_ms(self.clock.now()))
-        rows = list(self.recent)
-        sub = (f"수집 중 — 최근 {self.html_window_s // 60}분, {self.html_every_ms // 1000}초마다 갱신" if live
-               else "수집 끝 — 마지막 창")
-
-        def draw():
+        if live:
+            if not self._reap():
+                return
             try:
-                write_atomic(self.html, timeline.page(self.topo, doc, rows, f"노드 모니터링 — {doc['node']}", sub,
-                                                      refresh_s=self.html_every_ms // 1000 if live else None))
+                self._render = self.render(self.out, self.html, self.html_window_s, self.html_every_ms / 1000)
             except OSError as e:
                 self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
-
-        if not live:
-            if self._render:
-                self._render.join()
-            draw()
             return
-        if self._render and self._render.is_alive():
-            return
-        self._render = threading.Thread(target=draw, daemon=True)
-        self._render.start()
+        self._reap(wait_s=PAGE_WAIT_S)
+        try:
+            write_atomic(self.html, page.render_run(self.out, self.html_window_s))
+        except OSError as e:
+            self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
 
     def finish(self):
         for ch in getattr(self, "channels", []):
@@ -318,12 +330,12 @@ class Collector:
             return
         if getattr(self, "csv_f", None):
             self.csv_f.close()
-        if getattr(self, "events", None):
-            self.events.close()
         if getattr(self, "columns", None) is not None:
+            self.write_run_json(self.clock.utc_ms(self.clock.now()))
             if self.html and getattr(self, "events", None):
                 self.write_html(live=False)
-            self.write_run_json(self.clock.utc_ms(self.clock.now()))
+        if getattr(self, "events", None):
+            self.events.close()
         lock = os.path.join(self.out, ".lock")
         if os.path.exists(lock):
             os.unlink(lock)

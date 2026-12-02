@@ -7,8 +7,11 @@
 
 """실행 폴더에서 페이지를 그린다: 위 토폴로지·용량, 아래 타임라인.
 
-디스크의 run.json·topology.json·series.csv 만 읽는다. 끝난 실행의 페이지(실행 전체 또는 마지막 구간)를
-그리고, 수집 중인 폴더도 그 시점까지 그린다.
+collect --html 은 수집 중에 이 모듈을 별도 프로세스로 띄워(`python -m observability page`) 페이지를 다시
+쓴다. 같은 프로세스의 스레드로 그리면 그리는 동안 GIL 을 쥐어 수집 스레드의 파일 읽기가 매번 기다리고,
+0.1초 간격에서 틱을 놓친다(*1 실측: 5분 실행에서 1.4%). 그래서 수집기와 메모리를 나누지 않고 디스크의
+run.json·topology.json·series.csv 만 읽는다. 끝난 실행의 페이지(실행 전체 또는 마지막 구간)도 같은 명령으로
+그린다.
 
 series.csv 는 수집 중에도 읽는다. 줄은 한 번에 쓰고 flush 하지만, 읽는 순간 마지막 줄이 덜 써졌을 수 있어
 줄바꿈으로 끝나지 않은 마지막 줄은 버린다. 구간을 주면 파일 끝에서부터 필요한 만큼만 읽는다.
@@ -17,6 +20,7 @@ import csv
 import io
 import json
 import os
+import subprocess
 import sys
 
 from . import timeline
@@ -82,10 +86,27 @@ def render_run(out, window_s=None, refresh_s=None):
     return timeline.page(topo, run, rows, f"노드 모니터링 — {run.get('node')}", sub, refresh_s=refresh_s)
 
 
+def spawn(out, html, window_s, refresh_s, nice=10):
+    """수집 중 페이지를 별도 프로세스로 그린다. 이 패키지를 찾을 수 있게 PYTHONPATH 앞에 패키지 위치를 둔다."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p))
+    cmd = [sys.executable, "-m", "observability", "page", out, "--html", html, "--refresh", f"{refresh_s:g}",
+           "--nice", str(nice)]
+    if window_s:
+        cmd += ["--window", f"{window_s:g}"]
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            env=env, start_new_session=True)
+
+
 def cmd_page(args):
     for name in ("run.json", "topology.json", "series.csv"):
         if not os.path.exists(os.path.join(args.run, name)):
             print(f"{args.run}: {name} 가 없다(collect 의 실행 폴더가 아니다)", file=sys.stderr)
             return 2
+    if args.nice:
+        try:
+            os.nice(args.nice)
+        except OSError:
+            pass
     write_atomic(args.html, render_run(args.run, args.window, args.refresh))
     return 0

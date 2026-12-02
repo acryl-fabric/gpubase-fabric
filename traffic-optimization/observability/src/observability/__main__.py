@@ -134,6 +134,7 @@ def parser():
     p.add_argument("--html", required=True, metavar="FILE", help="쓸 HTML 파일")
     p.add_argument("--window", type=float, metavar="SEC", help="마지막 줄에서 이만큼 전까지만(기본 실행 전체)")
     p.add_argument("--refresh", type=float, metavar="SEC", help="이 주기로 스스로 새로고침하는 수집 중 페이지로 그린다")
+    p.add_argument("--nice", type=int, default=0, help=argparse.SUPPRESS)
     p.set_defaults(func=_page)
     return ap
 

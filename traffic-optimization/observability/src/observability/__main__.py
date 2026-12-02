@@ -1,0 +1,114 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""python -m observability <명령>.
+
+  topo   노드의 PCIe 토폴로지(텍스트, JSON, HTML)
+"""
+import argparse
+import sys
+
+from . import VERSION
+from . import topology as tp
+from . import topology_enrich, topology_html
+from .hostenv import HostEnv
+from .run import dumps, write_atomic
+
+PROG = "python -m observability"
+
+
+def _gbps(v):
+    return f"{v:.1f} GB/s" if v is not None else "용량 모름"
+
+
+def text_tree(topo):
+    """사람이 읽는 트리: 소켓 → 호스트 브리지 → 브리지 → 장치."""
+    numa = {n["id"]: n for n in topo["numa"]}
+    links = {l["id"]: l for l in topo["links"]}
+    kids = {}
+    for x in topo["bridges"] + topo["devices"]:
+        kids.setdefault(x["parent"], []).append(x)
+    for h in topo["host_bridges"]:
+        if h["parent"]:
+            kids.setdefault(h["parent"], []).append(h)
+    lines = []
+
+    def item(x, depth):
+        pad = "  " * depth
+        if x["id"].startswith("hb:"):
+            lines.append(f"{pad}{x['id']}")
+        elif "role" in x:
+            lines.append(f"{pad}{x['id']}  {x['role']}" + (f"  {x.get('name')}" if x.get("name") else ""))
+        else:
+            l = links.get(x["link"]) if x["link"] else None
+            spec = f"Gen{l['gen']} x{l['width']}, {_gbps(l['cap_GBps'])}" if l and l["gen"] else (
+                "링크 정보 없음" if l else "")
+            refs = " ".join([r.split(":", 1)[1] for r in x["netdevs"] + x["rdma_ports"]] + x["block_devices"])
+            name = (x.get("gpu") or {}).get("name") or x.get("model") or ""
+            lines.append(f"{pad}{x['id']}  {x['kind']}" + (f"  {name}" if name else "") +
+                         (f"  [{spec}]" if spec else "") + (f"  {refs}" if refs else ""))
+        for c in sorted(kids.get(x["id"], []), key=lambda c: (c["id"].startswith("hb:"), tp.bdf_key(c["id"]))):
+            item(c, depth + 1)
+
+    by_socket = {}
+    for h in topo["host_bridges"]:
+        if h["parent"]:
+            continue
+        sock = numa.get(h["numa"], {}).get("socket") if h["numa"] else None
+        by_socket.setdefault(sock, []).append(h)
+    for sock in sorted(by_socket, key=lambda s: (s is None, s or "")):
+        ns = [n for n in topo["numa"] if n["socket"] == sock] if sock else []
+        head = f"소켓 {sock.split(':')[1]}" if sock else "소켓 미상"
+        if ns:
+            head += "  " + ", ".join(f"NUMA {n['node']} (CPU {n['cpus']})" for n in ns)
+        lines.append(head)
+        for h in by_socket[sock]:
+            item(h, 1)
+    return "\n".join(lines) + "\n"
+
+
+def cmd_topo(args, env=None):
+    env = env or HostEnv()
+    topo = tp.build(env, include_all=args.all, node=args.node, pairs=args.pairs)
+    topology_enrich.enrich(topo, env, tools=not args.no_tools)
+    topo["tool_version"] = VERSION
+    if args.json == "-":
+        sys.stdout.write(dumps(topo))
+        return 0
+    if args.json:
+        write_atomic(args.json, dumps(topo))
+    if args.html:
+        write_atomic(args.html, topology_html.render(topo))
+    if not args.json and not args.html:
+        sys.stdout.write(text_tree(topo))
+    return 0
+
+
+def parser():
+    ap = argparse.ArgumentParser(prog=PROG, description="GPU 노드 관측: PCIe 토폴로지와 통합 수집")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="<명령>")
+    t = sub.add_parser("topo", help="PCIe 토폴로지", description="sysfs PCI 트리로 노드의 PCIe 토폴로지를 만든다")
+    t.add_argument("--json", metavar="FILE", help="JSON 으로 쓴다('-' 이면 표준 출력에 JSON 만)")
+    t.add_argument("--html", metavar="FILE", help="정적 HTML 로 쓴다(스크립트 없음)")
+    t.add_argument("--all", action="store_true", help="관심 장치(GPU·NIC·NVMe·가속기·화면)만이 아니라 모든 PCI 기능")
+    t.add_argument("--pairs", choices=("default", "all", "none"), default="default",
+                   help="장치 쌍 관계: default(GPU·NIC·NVMe 조합) | all | none")
+    t.add_argument("--no-tools", action="store_true", help="lspci·nvidia-smi 를 부르지 않는다(sysfs 만)")
+    t.add_argument("--node", help="출력에 적을 노드 이름")
+    t.set_defaults(func=cmd_topo)
+    return ap
+
+
+def main(argv=None, env=None):
+    """env: 테스트가 가짜 호스트를 넣는다. 없으면 실제 호스트."""
+    args = parser().parse_args(argv)
+    return args.func(args, env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

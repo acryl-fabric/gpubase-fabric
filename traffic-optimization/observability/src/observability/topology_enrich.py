@@ -42,7 +42,7 @@ def _status(result):
 # --------------------------------------------------------------------------- lspci
 
 def parse_lspci_mm(text):
-    """`lspci -D -mm` → {bdf: "제조사 장치"}."""
+    """`lspci -D -mm` → {bdf: ("제조사 장치", "장치")}."""
     out = {}
     for line in text.splitlines():
         try:
@@ -53,7 +53,7 @@ def parse_lspci_mm(text):
             continue
         bdf = normalize_bdf(f[0])
         if bdf:
-            out[bdf] = f"{f[2]} {f[3]}".strip()
+            out[bdf] = (f"{f[2]} {f[3]}".strip(), f[3])
     return out
 
 
@@ -62,7 +62,7 @@ def _names(topo, env, src):
     src["lspci"] = _status(r)
     names = parse_lspci_mm(r.stdout) if r.status == "ok" else {}
     for item in topo["devices"] + topo["bridges"]:
-        item["name"] = names.get(item["id"])
+        item["name"], item["model"] = names.get(item["id"], (None, None))
 
 
 # --------------------------------------------------------------------------- nvidia-smi

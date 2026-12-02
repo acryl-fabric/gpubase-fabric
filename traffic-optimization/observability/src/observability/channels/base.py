@@ -46,6 +46,8 @@ class Field:
     source: str = ""
     verified: str = "documented"
     topo_ref: str | None = None
+    role: str = "value"       # value | quality(값 열을 해석하는 보조 열, 예: GPU 샘플 수)
+    quality_of: str | None = None   # quality 열이 설명하는 값 열의 지표 이름(같은 대상)
     col: str | None = None    # 열 이름(ColumnSet 이 정한다)
 
     def __post_init__(self):
@@ -146,3 +148,9 @@ class Channel:
     def read(self, env, group, clock):
         """→ Snapshot."""
         raise NotImplementedError
+
+    def start(self, env, clock):
+        """수집을 시작할 때(스트림을 띄우는 채널만)."""
+
+    def stop(self):
+        """수집을 끝낼 때. 띄운 프로세스와 스레드를 회수한다."""

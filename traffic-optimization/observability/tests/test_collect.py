@@ -9,12 +9,13 @@
 import csv
 import json
 import os
+import time
 
 import pytest
 
 from observability.clock import Clock
 from observability.collect import Collector, RunFolderError
-from observability.hostenv import HostEnv
+from observability.hostenv import HostEnv, Result
 
 from fakehost import dev_node
 from test_channel_pause import MLX5
@@ -54,7 +55,8 @@ def host(tmp_path):
     h.irqs("0000:17:00.0", {200: "3"})
     h.irq_counts(200, [0] * 128)
     stats = {"ens9f0np0": dict(MLX5), "ens9f1np1": dict(MLX5)}
-    env = HostEnv(root=h.root, ethtool=lambda i: ("ok", dict(stats[i])) if i in stats else ("missing", {}))
+    env = HostEnv(root=h.root, ethtool=lambda i: ("ok", dict(stats[i])) if i in stats else ("missing", {}),
+                  runner=lambda cmd, timeout: Result("missing", None, "", ""))      # dcgmi 가 없는 노드
     return h, env, stats
 
 
@@ -187,3 +189,44 @@ def test_cli_rejects_bad_arguments_before_claiming_the_folder(host, tmp_path, ca
     out = tmp_path / "never"
     assert cli.main(["collect", "--out", str(out), "--duration", "1"] + argv, env=env) == 2
     assert msg in capsys.readouterr().err and not out.exists()
+
+
+def test_gpu_columns_come_from_the_dcgm_stream(host, tmp_path):
+    from test_channel_gpu import DISCOVERY, DMON2, FakeProc
+    h, _, stats = host
+    procs = []
+
+    def popen(cmd):
+        procs.append(FakeProc())
+        procs[-1].feed("#Entity PCITX PCIRX", "GPU 0 9 9", "GPU 1 9 9")          # 첫 샘플은 버린다
+        return procs[-1]
+
+    def run_cmd(cmd, timeout):
+        if cmd[:2] == ["dcgmi", "discovery"]:
+            return Result("ok", 0, DISCOVERY, "")
+        if cmd[:2] == ["dcgmi", "dmon"]:
+            return Result("ok", 0, DMON2, "")
+        return Result("missing", None, "", "")
+    env = HostEnv(root=h.root, runner=run_cmd, popen=popen,
+                  ethtool=lambda i: ("ok", dict(stats[i])) if i in stats else ("missing", {}))
+    ft = FakeTime()
+
+    def feed(mono):                     # 틱마다 한 줄씩. 읽기 스레드가 처리할 때까지 기다린다
+        if procs:
+            procs[-1].feed("GPU 0 26300000000 400000000", "GPU 1 3000000000 2900000000")
+            for _ in range(200):
+                if procs[-1].q.empty():
+                    break
+                time.sleep(0.002)
+            time.sleep(0.01)
+    ft.on_sleep = feed
+    out = tmp_path / "g"
+    c, status = run(env, out, ft, duration_s=3, channels=["gpu"])
+    r = rows(out)
+    assert len(r) == 3 and {x["status.gpu"] for x in r} == {"ok"}
+    assert [float(x["gpu__0000_31_00_0__pcie_to_host_GBps"]) for x in r] == pytest.approx([26.3] * 3)
+    assert {x["gpu__0000_4b_00_0__pcie_to_host_n_count"] for x in r} == {"1"}
+    doc = json.loads((out / "run.json").read_text())
+    q = next(c for c in doc["columns"] if c["col"] == "gpu__0000_31_00_0__pcie_to_host_n_count")
+    assert (q["role"], q["quality_of"]) == ("quality", "gpu__0000_31_00_0__pcie_to_host_GBps")
+    assert procs[0].poll() is not None                   # 끝낼 때 스트림을 정리했다

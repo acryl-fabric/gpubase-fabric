@@ -36,6 +36,7 @@ from . import VERSION
 from . import topology as tp
 from . import topology_enrich
 from .channels.base import compute, group_status
+from .channels.gpu import GpuChannel
 from .channels.kernel import KernelChannel
 from .channels.link import LinkChannel
 from .channels.pause import PauseChannel
@@ -46,7 +47,7 @@ from .run import ColumnSet, dumps, write_atomic
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
 DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
 EVENTS_MAX = 10000
-CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel}
+CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel, "gpu": GpuChannel}
 
 
 class RunFolderError(RuntimeError):
@@ -112,6 +113,8 @@ class Collector:
             ch = CHANNELS[name]()
             if isinstance(ch, PauseChannel):
                 ch.deadline_s = self.interval_ms / 2000
+            if isinstance(ch, GpuChannel):    # 상시: 간격의 절반(1 s → 500 ms), 프로파일: 100 ms
+                ch.dcgm_ms = 100 if self.mode == "profile" else max(100, self.interval_ms // 2)
             f, a = ch.probe(env, self.topo, self.mode)
             self.channels.append(ch)
             fields += f
@@ -133,6 +136,8 @@ class Collector:
         self._write_row(self.header)
         self.events = Events(os.path.join(self.out, "events.jsonl"))
         self.rows = 0
+        for ch in self.channels:
+            ch.start(env, self.clock)
 
     def run_doc(self, ended_ms=None):
         return {
@@ -175,6 +180,10 @@ class Collector:
                 row[f"status.{g}"] = "skip"
                 continue
             snap, st = self._read(g, tick_ms)
+            evs = getattr(info["channel"], "events", None)
+            while evs:
+                kind, what = evs.pop(0)
+                self.events.add(tick_ms, kind, group=g, detail=what)
             if snap is None:
                 row[f"status.{g}"] = st
                 continue
@@ -234,6 +243,11 @@ class Collector:
     def finish(self):
         if not self.claimed:          # 점유하지 못했으면 아무것도 건드리지 않는다
             return
+        for ch in getattr(self, "channels", []):
+            try:
+                ch.stop()
+            except Exception:
+                pass
         if getattr(self, "csv_f", None):
             self.csv_f.close()
         if getattr(self, "events", None):

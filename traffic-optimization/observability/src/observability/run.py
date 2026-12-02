@@ -82,10 +82,13 @@ class ColumnSet:
                     {"col": f"win.{g}.end_ms", "role": "window", "type": "int", "group": g},
                     {"col": f"status.{g}", "role": "status", "type": "str", "group": g},
                     {"col": f"fail.{g}", "role": "fail", "type": "str", "group": g}]
+        cols = {(f.target, f.metric): f.col for f in self.fields}
         for f in self.fields:
-            d = {"col": f.col, "role": "value", "type": "float", "channel": f.channel, "group": f.group,
+            d = {"col": f.col, "role": f.role, "type": "float", "channel": f.channel, "group": f.group,
                  "window": f.group, "target": f.target, "topo_ref": f.topo_ref, "metric": f.metric, "unit": f.unit,
                  "kind": f.kind, "scope": f.scope, "direction": f.direction, "dims": f.dims, "source": f.source,
                  "verified": f.verified}
+            if f.quality_of:
+                d["quality_of"] = cols.get((f.target, f.quality_of))
             out.append(d)
         return out

@@ -55,6 +55,12 @@ def run_process(cmd, timeout):
     return Result("ok" if r.returncode == 0 else "error", r.returncode, r.stdout, r.stderr)
 
 
+def _real_popen(cmd):
+    if _forbidden:
+        raise RealHostForbidden(f"테스트 중 실제 프로세스 실행: {cmd[0]}")
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+
+
 def _real_ethtool(ifname):
     if _forbidden:
         raise RealHostForbidden(f"테스트 중 실제 ethtool 통계 읽기: {ifname}")
@@ -75,12 +81,13 @@ class HostEnv:
     호스트 기준이다. 그래서 모듈 코드는 가짜 트리인지 모른다.
     """
 
-    def __init__(self, root=None, runner=None, ethtool=None):
+    def __init__(self, root=None, runner=None, ethtool=None, popen=None):
         if root is None and runner is None and _forbidden:
             raise RealHostForbidden("테스트 중 실제 호스트용 HostEnv 를 만들었다")
         self.root = None if root is None else os.fspath(root).rstrip("/")
         self._runner = runner or _real_runner
         self._ethtool = ethtool or _real_ethtool
+        self._popen = popen or _real_popen
 
     def _p(self, path):
         if self.root is None:
@@ -137,6 +144,10 @@ class HostEnv:
 
     def run(self, cmd, timeout):
         return self._runner(list(cmd), timeout)
+
+    def popen(self, cmd):
+        """출력을 계속 내는 명령(dcgmi dmon 등)을 띄운다 → stdout·stderr 가 텍스트 파이프인 Popen."""
+        return self._popen(list(cmd))
 
     def ethtool_stats(self, ifname):
         """NIC 드라이버 통계 → (상태, {이름: 값}). `ethtool -S` 와 같은 값을 ioctl 로 읽는다."""

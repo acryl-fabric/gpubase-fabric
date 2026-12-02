@@ -137,3 +137,15 @@ def test_ioctl_reader_reports_status_without_a_nic():
     from observability.ethtool import read_stats
     assert read_stats("lo")[0] in ("unsupported", "ok")
     assert read_stats("nonexistent0") == ("missing", {})
+
+
+def test_profile_reads_every_second_and_down_links_are_skipped(node):
+    h, stats = node
+    (h.sys / "class" / "net" / "ens9f1np1").mkdir(parents=True, exist_ok=True)
+    (h.sys / "class" / "net" / "ens9f1np1" / "operstate").write_text("down\n")
+    env = env_of(h, stats)
+    ch = PauseChannel()
+    fields, avail = ch.probe(env, tp.build(env), "profile")
+    assert ch.groups("profile") == {"ethtool": 1000}
+    assert {f.target for f in fields} == {"netdev:ens9f0np0"} and [n for n, _, _ in ch.nets] == ["ens9f0np0"]
+    assert ("netdev:ens9f1np1", "disabled") in {(a.target, a.status) for a in avail}

@@ -10,8 +10,11 @@
 `ethtool -S` 와 같은 값을 ioctl 로 읽는다(HostEnv.ethtool_stats). 드라이버마다 이름이 달라 표로
 정규화한다: 방향(rx/tx), 범위(전역 global / 우선순위 N / PHY 의 모든 제어 프레임 all), 종류(frames /
 transitions / events), xon·xoff. 표에 없는 이름은 버린다. 지속시간(*_pause_duration)은 단위를 실측으로
-확인하기 전까지 내지 않는다. mlx5 행은 드라이버 문서와 개발 노드의 이름으로, ixgbe·igc 행은 녹화한
-이름으로만 맞췄다(미검증).
+확인하기 전까지 내지 않는다. mlx5·ixgbe 행은 드라이버 문서와 두 시험 노드의 실제 이름으로 맞췄고, igc 행은
+녹화한 이름으로만 맞췄다(미검증).
+
+비용: mlx5 는 큐별 통계까지 수천 개를 모아 한 번 읽는 데 약 11 ms 가 걸린다(시험 노드 실측, 5779 개). 그래서
+상시 5초, 프로파일 1초마다 읽고, 링크가 꺼진(operstate=down) 인터페이스는 읽지 않는다.
 
 인터페이스마다 따로 스레드에서 읽고 틱 공통 마감(deadline_s)을 둔다. 마감을 넘긴 인터페이스는 그 틱의
 값이 비고(timeout), 그 읽기가 돌아올 때까지 건너뛴다(멈춘 ioctl 은 취소할 수 없다).
@@ -32,9 +35,9 @@ TABLE = [
     ("mlx5_core", r"^(rx|tx)_prio(\d)_pause$", "{0}_prio{1}_pause_frames", "frames", "{1}", "documented"),
     ("mlx5_core", r"^(rx|tx)_prio(\d)_pause_transition$", "{0}_prio{1}_pause_transitions", "transitions", "{1}", "documented"),
     ("mlx5_core", r"^(tx)_pause_storm_(warning|error)_events$", "{0}_pause_storm_{1}_events", "events", "all", "documented"),
-    ("ixgbe", r"^(rx|tx)_flow_control_(xon|xoff)$", "{0}_global_{1}_frames", "frames", "global", "unverified"),
+    ("ixgbe", r"^(rx|tx)_flow_control_(xon|xoff)$", "{0}_global_{1}_frames", "frames", "global", "documented"),
     ("igc", r"^(rx|tx)_flow_control_(xon|xoff)$", "{0}_global_{1}_frames", "frames", "global", "unverified"),
-    ("ixgbe", r"^(rx|tx)_pb_(\d)_(pxon|pxoff)$", "{0}_prio{1}_{2}_frames", "frames", "{1}", "unverified"),
+    ("ixgbe", r"^(rx|tx)_pb_(\d)_(pxon|pxoff)$", "{0}_prio{1}_{2}_frames", "frames", "{1}", "documented"),
 ]
 PHY_BYTES = {"mlx5_core": {"rx_bytes_phy": ("rx_phy", "to_host"), "tx_bytes_phy": ("tx_phy", "from_host")}}
 
@@ -64,7 +67,7 @@ class PauseChannel(Channel):
         self._lock = threading.Lock()
 
     def groups(self, mode):
-        return {"ethtool": 5000 if mode == "always" else 100}
+        return {"ethtool": 5000 if mode == "always" else 1000}
 
     def probe(self, env, topo, mode):
         fields, avail = [], []
@@ -74,6 +77,9 @@ class PauseChannel(Channel):
             drv = d.get("driver") or ""
             for nd in d.get("netdevs") or []:
                 ifname = nd.split(":", 1)[1]
+                if env.read(f"/sys/class/net/{ifname}/operstate") == "down":
+                    avail.append(Availability(self.name, nd, "disabled", "링크가 꺼져 있다(operstate=down)"))
+                    continue
                 st, stats = env.ethtool_stats(ifname)
                 if st != "ok":
                     avail.append(Availability(self.name, nd, "denied" if st == "denied" else "unsupported",

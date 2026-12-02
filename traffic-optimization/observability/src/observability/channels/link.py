@@ -61,6 +61,9 @@ class LinkChannel(Channel):
             if d["kind"] == "nic":
                 for nd in d.get("netdevs") or []:
                     name = nd.split(":", 1)[1]
+                    if env.read(f"/sys/class/net/{name}/operstate") == "down":
+                        avail.append(Availability(self.name, nd, "disabled", "링크가 꺼져 있다(operstate=down)"))
+                        continue
                     base = f"/sys/class/net/{name}/statistics"
                     sts = {k: env.read_status(f"{base}/{k}_bytes")[0] for k in ("rx", "tx")}
                     if set(sts.values()) != {"ok"}:

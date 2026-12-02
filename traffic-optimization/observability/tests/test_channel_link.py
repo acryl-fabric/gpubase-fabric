@@ -80,3 +80,11 @@ def test_multipath_hidden_paths_are_not_counted_twice():
     from observability.channels.link import _namespaces
     assert _namespaces(["nvme0c0n1", "nvme0n1"]) == ["nvme0n1"]
     assert _namespaces(["nvme0c0n1"]) == ["nvme0c0n1"]
+
+
+def test_down_interfaces_get_no_columns(node):
+    h, env, topo = node
+    (h.sys / "class" / "net" / "ens9f1np1" / "operstate").write_text("down\n")
+    fields, avail = LinkChannel().probe(env, topo, "always")
+    assert not any(f.target == "netdev:ens9f1np1" for f in fields)
+    assert ("netdev:ens9f1np1", "disabled") in {(a.target, a.status) for a in avail}

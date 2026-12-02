@@ -13,6 +13,8 @@
 - hw_counters: 뜻·방향이 문서로 확인된 항목만 공통 이름으로 낸다(지금은 mlx5 표만). 프로파일 모드에서는
   표에 없는 항목도 원본 이름(hw.<이름>)으로 낸다(미검증). hw_counters/lifespan 은 카운터가 아니라 값을
   캐시하는 시간(ms)이라 읽지 않고, 각 hw 필드의 dims.cache_ms 로 남긴다. 그보다 자주 읽으면 같은 값이 나온다.
+- 표에 없는 원본 카운터(프로파일)는 따로 묶어(rnic_raw) 1초마다 읽는다. 카운터 하나를 읽을 때마다 펌웨어에
+  묻기 때문이다(시험 노드: 카운터 72개에 약 6 ms). ACTIVE 가 아닌 포트는 읽지 않는다.
 """
 from .base import Availability, Channel, Field, Snapshot
 
@@ -42,10 +44,10 @@ class RnicChannel(Channel):
     name = "rnic"
 
     def __init__(self):
-        self.reads = []     # (대상 id, 경로, 키)
+        self.reads = []     # (묶음, 대상 id, 경로, 키)
 
     def groups(self, mode):
-        return {"rnic": 10}
+        return {"rnic": 10, "rnic_raw": 1000}
 
     def probe(self, env, topo, mode):
         fields, avail = [], []
@@ -53,13 +55,17 @@ class RnicChannel(Channel):
         for p in topo.get("rdma_ports", []):
             target, base = p["id"], f"{SYS_IB}/{p['device']}/ports/{p['port']}"
             d = funcs.get(p["function"], {})
+            state = env.read(f"{base}/state") or ""
+            if state and "ACTIVE" not in state:
+                avail.append(Availability(self.name, target, "disabled", f"포트가 활성이 아니다({state})"))
+                continue
             ref = d.get("link")
             got = 0
             for metric, name, direction, unit, scale in STANDARD:
                 if env.read_int(f"{base}/counters/{name}") is None:
                     continue
                 key = f"{target}:{name}"
-                self.reads.append((target, f"{base}/counters/{name}", key))
+                self.reads.append(("rnic", target, f"{base}/counters/{name}", key))
                 fields.append(Field(self.name, "rnic", target, metric, unit, "rate", (key,), scale=scale,
                                     scope="rdma_port_data" if unit == "GBps" else None, direction=direction,
                                     source=f"IB counters/{name}", verified="unverified", topo_ref=ref))
@@ -72,7 +78,7 @@ class RnicChannel(Channel):
                 for common, (orig, meaning) in MLX5_HW.items():
                     if orig in hw:
                         key = f"{target}:hw:{orig}"
-                        self.reads.append((target, f"{base}/hw_counters/{orig}", key))
+                        self.reads.append(("rnic", target, f"{base}/hw_counters/{orig}", key))
                         fields.append(Field(self.name, "rnic", target, common, "count", "increment", (key,),
                                             calc="increment", source=f"mlx5 hw_counters/{orig}", verified="documented",
                                             dims={"meaning": meaning, **cache_dims}, topo_ref=ref))
@@ -81,8 +87,8 @@ class RnicChannel(Channel):
             if mode == "profile":
                 for orig in sorted(hw - mapped):
                     key = f"{target}:hw:{orig}"
-                    self.reads.append((target, f"{base}/hw_counters/{orig}", key))
-                    fields.append(Field(self.name, "rnic", target, f"hw.{orig}", "count", "increment", (key,),
+                    self.reads.append(("rnic_raw", target, f"{base}/hw_counters/{orig}", key))
+                    fields.append(Field(self.name, "rnic_raw", target, f"hw.{orig}", "count", "increment", (key,),
                                         calc="increment", source=f"hw_counters/{orig}", verified="unverified",
                                         dims=dict(cache_dims), topo_ref=ref))
                     got += 1
@@ -93,7 +99,9 @@ class RnicChannel(Channel):
     def read(self, env, group, clock):
         t0 = clock.now()
         values, fail = {}, {}
-        for target, path, key in self.reads:
+        for g, target, path, key in self.reads:
+            if g != group:
+                continue
             st, text = env.read_status(path)
             try:
                 v = int(text)

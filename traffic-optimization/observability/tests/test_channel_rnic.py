@@ -48,6 +48,7 @@ def test_profile_mode_adds_unmapped_hw_counters_as_unverified(node):
     fields, _ = RnicChannel().probe(env, topo, "profile")
     raw = {f.metric: f for f in fields if f.metric.startswith("hw.")}
     assert set(raw) == {"hw.roce_adp_retrans"}          # lifespan 은 카운터가 아니다(캐시 시간)
+    assert {f.group for f in raw.values()} == {"rnic_raw"}              # 1초 묶음으로 따로 읽는다
     assert {f.verified for f in raw.values()} == {"unverified"}
     assert raw["hw.roce_adp_retrans"].dims == {"cache_ms": 10}
     assert next(f for f in fields if f.metric == "cnp_sent").dims["cache_ms"] == 10
@@ -85,3 +86,14 @@ def test_other_drivers_get_no_mapped_names(tmp_path):
         d["driver"] = "irdma"
     fields, _ = RnicChannel().probe(env, topo, "always")
     assert {f.metric for f in fields if f.target == "rdma:mlx5_0/1"} == {"rx", "tx", "rx_packets", "tx_packets"}
+
+
+def test_inactive_port_is_disabled_not_read(tmp_path):
+    h = dev_node(tmp_path)
+    h.ib_counters("mlx5_0", counters=STD)
+    h.ib_counters("mlx5_1", counters=STD)
+    (h.sys / "class" / "infiniband" / "mlx5_1" / "ports" / "1" / "state").write_text("1: DOWN\n")
+    env = HostEnv(root=h.root)
+    fields, avail = RnicChannel().probe(env, tp.build(env), "always")
+    assert {f.target for f in fields} == {"rdma:mlx5_0/1"}
+    assert ("rdma:mlx5_1/1", "disabled") in {(a.target, a.status) for a in avail}

@@ -103,13 +103,14 @@ def test_always_mode_writes_a_run_folder(host, tmp_path):
     assert json.loads((out / "topology.json").read_text())["schema"] == "gpubase-fabric.topology/v1alpha1"
 
 
-def test_profile_mode_reads_pause_every_tick(host, tmp_path):
+def test_profile_mode_reads_nic_stats_every_second(host, tmp_path):
+    """mlx5 드라이버 통계는 한 번에 약 11 ms 라(시험 노드 실측) 프로파일에서도 1초마다 읽는다."""
     h, env, stats = host
     ft = FakeTime()
-    c, _ = run(env, tmp_path / "p", ft, mode="profile", duration_s=1)
+    c, _ = run(env, tmp_path / "p", ft, mode="profile", duration_s=2)
     r = rows(tmp_path / "p")
-    assert len(r) == 10 and int(r[1]["tick_ms"]) - int(r[0]["tick_ms"]) == 100
-    assert {x["status.ethtool"] for x in r} == {"ok"}
+    assert len(r) == 20 and int(r[1]["tick_ms"]) - int(r[0]["tick_ms"]) == 100
+    assert [x["status.ethtool"] for x in r].count("ok") == 2 and {x["status.link"] for x in r} == {"ok"}
     assert "link__netdev_ens9f0np0__rx_phy_GBps" in r[0]          # 프로파일에서만 물리 포트 바이트
 
 

@@ -105,6 +105,39 @@ class FakeHost:
             for k, v in vals.items():
                 (d / k).write_text(f"{v}\n")
 
+    def psi(self, res, some_us, full_us=None):
+        d = self.root / "proc" / "pressure"
+        d.mkdir(parents=True, exist_ok=True)
+        text = f"some avg10=0.00 avg60=0.00 avg300=0.00 total={some_us}\n"
+        if full_us is not None:
+            text += f"full avg10=0.00 avg60=0.00 avg300=0.00 total={full_us}\n"
+        (d / res).write_text(text)
+
+    def vmstat(self, **kv):
+        (self.root / "proc").mkdir(parents=True, exist_ok=True)
+        (self.root / "proc" / "vmstat").write_text("".join(f"{k} {v}\n" for k, v in kv.items()))
+
+    def numastat(self, node, **kv):
+        d = self.sys / "devices" / "system" / "node" / f"node{node}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "numastat").write_text("".join(f"{k} {v}\n" for k, v in kv.items()))
+
+    def irq_counts(self, irq, counts):
+        d = self.sys / "kernel" / "irq" / str(irq)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "per_cpu_count").write_text(",".join(str(c) for c in counts) + "\n")
+
+    def aer(self, bdf, cor=0, nonfatal=0, fatal=0):
+        d = self.paths[bdf]
+        (d / "aer_dev_correctable").write_text(f"RxErr 0\nBadTLP 0\nTOTAL_ERR_COR {cor}\n")
+        (d / "aer_dev_nonfatal").write_text(f"Undefined 0\nTOTAL_ERR_NONFATAL {nonfatal}\n")
+        (d / "aer_dev_fatal").write_text(f"Undefined 0\nTOTAL_ERR_FATAL {fatal}\n")
+
+    def set_current_link(self, bdf, gen, width):
+        d = self.paths[bdf]
+        (d / "current_link_speed").write_text(f"{GEN[gen]}\n")
+        (d / "current_link_width").write_text(f"{width}\n")
+
     # 자주 쓰는 모양 ------------------------------------------------------------------------
     def bridge(self, bdf, parent, gen=4, width=16, numa=-1):
         return self.func(bdf, parent, 0x060400, vendor=0x8086, device=0x347A, numa=numa, gen=gen, width=width)

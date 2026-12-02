@@ -74,3 +74,25 @@ def test_pause_is_one_series_per_direction_without_double_counting():
     assert timeline._pause_series(mlx5, {"netdev:x"}) == [("rx pause", ["all"], False), ("tx pause", ["tx_all"], False)]
     ixgbe = [col("g_xon", "global", "xon"), col("g_xoff", "global", "xoff"), col("p3_xoff", "3", "xoff")]
     assert timeline._pause_series(ixgbe, {"netdev:x"}) == [("rx pause", ["g_xoff", "p3_xoff"], False)]
+
+
+def test_a_slow_page_does_not_make_collection_skip_ticks(host, tmp_path, monkeypatch):
+    """*1 실험에서 100 ms 간격에 페이지를 5초마다 다시 쓰자 실행마다 틱을 6~17개 놓쳤다. 그리기를 수집
+    스레드에서 빼면 놓치지 않는다. 실제 시계로 돈다: 그리기 한 번에 0.3초, 간격 0.05초, 1.2초 동안."""
+    import csv
+    import time as real_time
+    from observability.collect import Collector
+    h, env, stats = host
+    orig = timeline.page
+
+    def slow(*a, **kw):
+        real_time.sleep(0.3)
+        return orig(*a, **kw)
+    monkeypatch.setattr(timeline, "page", slow)
+    out = tmp_path / "slow"
+    c = Collector(env, str(out), interval_ms=50, duration_s=1.2, channels=["link"], tools=False,
+                  html=str(tmp_path / "slow.html"), html_every_s=0.1)
+    assert c.run() == "finished"
+    rows = list(csv.DictReader(open(out / "series.csv")))
+    assert sum(int(r["skipped_ticks"]) for r in rows) <= 2       # 같은 스레드에서 그리면 10개 넘게 놓친다
+    assert "상태 <b>finished</b>" in (tmp_path / "slow.html").read_text()

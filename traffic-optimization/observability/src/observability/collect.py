@@ -29,6 +29,7 @@ import json
 import os
 import signal
 import socket
+import threading
 import time
 import uuid
 from collections import deque
@@ -118,6 +119,7 @@ class Collector:
         self.html, self.html_every_ms, self.html_window_s = html, int(html_every_s * 1000), html_window_s
         self.recent = deque()
         self.on_row, self.max_rows = on_row, max_rows
+        self._render = None          # 페이지를 그리는 스레드(수집 루프를 막지 않는다)
 
     # ------------------------------------------------------------------ 준비
     def prepare(self):
@@ -278,16 +280,33 @@ class Collector:
             self.recent.popleft()
 
     def write_html(self, live):
-        """모니터링 페이지: 위 토폴로지·용량, 아래 최근 창의 타임라인. 수집 중에는 스스로 새로고침한다."""
+        """모니터링 페이지: 위 토폴로지·용량, 아래 최근 창의 타임라인. 수집 중에는 스스로 새로고침한다.
+
+        수집 중에는 별도 스레드에서 그린다. 그리는 데 틱 간격보다 오래 걸려도(최근 창이 길고 간격이 짧을 때)
+        틱을 놓치지 않게 하려는 것이다. 앞의 그리기가 아직 끝나지 않았으면 이번 갱신은 건너뛴다.
+        끝낼 때는 앞의 그리기를 기다린 뒤 마지막 판을 이 스레드에서 쓴다.
+        """
         doc = self.run_doc(None if live else self.clock.utc_ms(self.clock.now()))
+        rows = list(self.recent)
         sub = (f"수집 중 — 최근 {self.html_window_s // 60}분, {self.html_every_ms // 1000}초마다 갱신" if live
                else "수집 끝 — 마지막 창")
-        try:
-            write_atomic(self.html, timeline.page(self.topo, doc, list(self.recent),
-                                                  f"노드 모니터링 — {doc['node']}", sub,
-                                                  refresh_s=self.html_every_ms // 1000 if live else None))
-        except OSError as e:
-            self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
+
+        def draw():
+            try:
+                write_atomic(self.html, timeline.page(self.topo, doc, rows, f"노드 모니터링 — {doc['node']}", sub,
+                                                      refresh_s=self.html_every_ms // 1000 if live else None))
+            except OSError as e:
+                self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
+
+        if not live:
+            if self._render:
+                self._render.join()
+            draw()
+            return
+        if self._render and self._render.is_alive():
+            return
+        self._render = threading.Thread(target=draw, daemon=True)
+        self._render.start()
 
     def finish(self):
         for ch in getattr(self, "channels", []):

@@ -9,6 +9,7 @@
 
   topo      노드의 PCIe 토폴로지(텍스트, JSON, HTML)
   collect   통합 수집(실행 폴더에 시계열과 열 사전)
+  watch     터미널 실시간 화면(파일 없음)
 """
 import argparse
 import sys
@@ -116,7 +117,21 @@ def parser():
     c.add_argument("--html-every", type=float, default=10, metavar="SEC", help="페이지를 다시 쓰는 주기(기본 10초)")
     c.add_argument("--html-window", type=int, default=1800, metavar="SEC", help="페이지에 보일 최근 구간(기본 1800초)")
     c.set_defaults(func=_collect)
+
+    w = sub.add_parser("watch", help="터미널 실시간 화면", description="collect 와 같은 수집을 파일 없이 돌리며 장치별 최근 값을 보인다")
+    w.add_argument("--mode", choices=("always", "profile"), default="always")
+    w.add_argument("-i", "--interval", type=float, metavar="SEC", help="간격(초). 기본은 모드에 따른다")
+    w.add_argument("--channels", metavar="LIST", help="쓸 채널(쉼표). 기본은 전부")
+    w.add_argument("--no-tools", action="store_true", help="lspci·nvidia-smi 를 부르지 않는다")
+    w.add_argument("--node", help="화면에 적을 노드 이름")
+    w.add_argument("--once", action="store_true", help="한 번 보이고 끝낸다(화면을 지우지 않는다)")
+    w.set_defaults(func=_watch)
     return ap
+
+
+def _watch(args, env=None):
+    from .watch import cmd_watch
+    return cmd_watch(args, env)
 
 
 def _collect(args, env=None):

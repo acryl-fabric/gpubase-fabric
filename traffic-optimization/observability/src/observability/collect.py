@@ -89,9 +89,22 @@ class Events:
         self.f.close()
 
 
+class NullEvents:
+    dropped = {}
+
+    def add(self, *a, **kw):
+        pass
+
+    def close(self):
+        pass
+
+
 class Collector:
+    """out=None 이면 파일을 만들지 않고 줄마다 on_row(줄 dict) 만 부른다(watch)."""
+
     def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
-                 node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800):
+                 node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800,
+                 on_row=None, max_rows=None):
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
@@ -104,11 +117,13 @@ class Collector:
         self.claimed = False
         self.html, self.html_every_ms, self.html_window_s = html, int(html_every_s * 1000), html_window_s
         self.recent = deque()
+        self.on_row, self.max_rows = on_row, max_rows
 
     # ------------------------------------------------------------------ 준비
     def prepare(self):
-        claim(self.out)
-        self.claimed = True
+        if self.out is not None:
+            claim(self.out)
+            self.claimed = True
         env = self.env
         self.topo = tp.build(env, node=self.node)
         topology_enrich.enrich(self.topo, env, tools=self.tools)
@@ -133,13 +148,16 @@ class Collector:
         self.availability = avail
         self.run_id = str(uuid.uuid4())
         self.started_ms = self.clock.utc_ms(self.clock.now())
-        write_atomic(os.path.join(self.out, "topology.json"), dumps(self.topo))
-        self.write_run_json()
-        self.csv_f = open(os.path.join(self.out, "series.csv"), "w", newline="", encoding="utf-8")
         self.header = self.columns.header()
-        self._write_row(self.header)
-        self.events = Events(os.path.join(self.out, "events.jsonl"))
         self.rows = 0
+        if self.out is None:
+            self.events = NullEvents()
+        else:
+            write_atomic(os.path.join(self.out, "topology.json"), dumps(self.topo))
+            self.write_run_json()
+            self.csv_f = open(os.path.join(self.out, "series.csv"), "w", newline="", encoding="utf-8")
+            self._write_row(self.header)
+            self.events = Events(os.path.join(self.out, "events.jsonl"))
         for ch in self.channels:
             ch.start(env, self.clock)
 
@@ -228,8 +246,13 @@ class Collector:
                 row = self.tick(tick_ms, skipped, prev)
                 if tick_ms != first:
                     cells = [self._fmt(row.get(c)) for c in self.header]
-                    self._write_row(cells)
+                    if self.out is not None:
+                        self._write_row(cells)
                     self.rows += 1
+                    if self.on_row:
+                        self.on_row(row)
+                    if self.max_rows and self.rows >= self.max_rows:
+                        break
                     if self.html:
                         self._keep(tick_ms, cells)
                         if tick_ms % self.html_every_ms < self.interval_ms:
@@ -267,13 +290,13 @@ class Collector:
             self.events.add(self.clock.utc_ms(self.clock.now()), "html_error", error=str(e))
 
     def finish(self):
-        if not self.claimed:          # 점유하지 못했으면 아무것도 건드리지 않는다
-            return
         for ch in getattr(self, "channels", []):
             try:
                 ch.stop()
             except Exception:
                 pass
+        if not self.claimed:          # 점유하지 못했으면(또는 watch) 파일은 건드리지 않는다
+            return
         if getattr(self, "csv_f", None):
             self.csv_f.close()
         if getattr(self, "events", None):

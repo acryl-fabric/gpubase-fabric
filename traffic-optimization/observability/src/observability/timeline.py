@@ -208,8 +208,8 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
     return "".join(g)
 
 
-def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None):
-    """rows: series.csv 의 줄(dict). 시간축은 tick_ms."""
+def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None, marks=None):
+    """rows: series.csv 의 줄(dict). 시간축은 tick_ms. marks: [(이름, utc_ms)] — 모든 줄을 가로지르는 세로선."""
     rows = [dict(r, _t=int(r["tick_ms"]) / 1000) for r in rows if r.get("tick_ms") not in (None, "")]
     if not rows:
         return "<p class=note>아직 수집된 줄이 없다.</p>"
@@ -242,6 +242,13 @@ def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None):
             parts.append(_chart(y, name, ymax, unit, series, rows, t0, t1, COLORS[kind], per_window))
             y += STRIP_H
         y += 10
+    span_c = max(t1 - t0, 1e-9)
+    for name, ms in marks or []:
+        t = ms / 1000
+        if t0 <= t <= t1:
+            x = LABEL_W + (t - t0) / span_c * (PLOT_W - 1)
+            parts.append(f"<line class='mark' x1='{x:.1f}' x2='{x:.1f}' y1='0' y2='{y - 6}'></line>"
+                         f"<text class=mk x='{x + 3:.1f}' y='{y - 8}'>{_e(name)}</text>")
     # 시간축(이 서버의 현지 시각)
     span = max(t1 - t0, 1)
     step = next(s for s in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10 ** 9) if span / s <= 10)
@@ -260,10 +267,14 @@ CSS = """
 .plot{fill:#fafbfc;stroke:#d5dae0}.grid{stroke:#e3e7ec;stroke-dasharray:3 3}
 svg .st{font-size:11px;fill:#33404d}svg .ax{font-size:10.5px;fill:#5b6876}
 .meta{font-size:13px;color:#4b5560;margin:0 0 8px}.meta b{color:#1d232b}
+.mark{stroke:#1d232b;stroke-width:1;stroke-dasharray:6 3;opacity:.7}svg .mk{font-size:11px;fill:#1d232b}
+table.sum{border-collapse:collapse;font-size:12.5px;margin:4px 0 14px}table.sum td,table.sum th{padding:3px 10px;
+border-bottom:1px solid #e3e7ec;text-align:right}table.sum td:first-child,table.sum td:nth-child(2),table.sum th{text-align:left}
+table.sum th{color:#4b5560;font-weight:600}code{font-size:12px;background:#f1f3f5;padding:1px 4px;border-radius:3px}
 """
 
 
-def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=None):
+def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=None, marks=None, extra_html=""):
     """토폴로지(위) + 타임라인(아래). refresh_s 를 주면 그 주기로 스스로 새로고침한다(모니터링)."""
     # HTML 새로고침은 정수 초다. 0 이면 브라우저가 쉬지 않고 다시 읽으므로 1초 아래는 1초로 올린다.
     meta = (f"<meta http-equiv='refresh' content='{max(1, round(refresh_s))}'>" if refresh_s else "")
@@ -272,8 +283,8 @@ def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=Non
     return (f"<!doctype html><html lang=ko><meta charset=utf-8>{meta}<meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{_e(title)}</title><style>{topology_html.CSS}{CSS}</style><body><h1>{_e(title)}</h1>"
             f"<p class=sub>{_e(subtitle)}</p>{info}"
-            f"<div class=wrap>{topology_html.svg(topo)}</div>"
+            f"<div class=wrap>{topology_html.svg(topo)}</div>{extra_html}"
             f"<h2>타임라인</h2><p class=sub>링크 바이트 그래프의 높이 = 링크 용량(높이가 곧 활용률), 가운데 점선 = 50%. "
             f"실선 장치→호스트·수신·읽기, 점선 반대 방향. 옅은 띠 = 같은 픽셀 칸의 최소~최대. "
             f"'추정'은 PCIe 가 아니라 장치가 본 데이터를 센 값. 시각은 이 서버의 현지 시각.</p>"
-            f"<div class=wrap>{timeline_svg(topo, run.get('columns', []), rows, t0_ms, t1_ms)}</div></body></html>")
+            f"<div class=wrap>{timeline_svg(topo, run.get('columns', []), rows, t0_ms, t1_ms, marks)}</div></body></html>")

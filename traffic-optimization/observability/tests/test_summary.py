@@ -115,3 +115,16 @@ def test_summarize_refuses_what_it_cannot_read(host, tmp_path):
     assert main(["summarize", str(out)]) == 2
     assert main(["summarize", str(out), "--out", "-"]) == 0
     assert main(["summarize", str(out), "--from", "2000", "--to", "1000", "--out", "-"]) == 2
+
+
+def test_the_report_page_of_a_wrapped_run_marks_the_job_and_shows_the_summary(host, tmp_path):
+    h, env, stats = host
+    out = tmp_path / "r"
+    assert main(["collect", "--out", str(out), "-i", "0.05", "--channels", "link", "--no-tools", "--pre", "0.1",
+                 "--post", "0.1", "--html", str(tmp_path / "p.html"), "--", "sh", "-c", "sleep 0.3"], env=env) == 0
+    text = (tmp_path / "p.html").read_text()
+    assert "작업 프로파일 — n1" in text or "작업 프로파일 —" in text
+    assert text.count("class='mark'") == 2 and "작업 시작" in text and "작업 끝" in text
+    assert "요약 — 작업 구간" in text and "<code>sh -c sleep 0.3</code>" in text and "CPU 사용" in text
+    assert main(["page", str(out), "--html", str(tmp_path / "again.html")]) == 0      # 다시 그려도 같다
+    assert "요약 — 작업 구간" in (tmp_path / "again.html").read_text()

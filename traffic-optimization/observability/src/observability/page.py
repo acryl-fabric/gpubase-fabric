@@ -86,8 +86,74 @@ def _span(s):
     return f"{s // 60:g}분" if s % 60 == 0 else f"{s:g}초"
 
 
+UNIT = {"GBps": "GB/s", "G_per_s": "G/s", "per_s": "/s", "cores": "코어", "ratio": "비율", "pct": "%"}
+NAMES = {"cpu_cores": "CPU 사용", "instructions": "명령어", "cycles": "사이클", "llc_miss_mem": "메모리 요청(LLC 미스, 추정)",
+         "sm_active": "SM 활동", "sm_occupancy": "SM 점유", "tensor_active": "텐서", "dram_active": "GPU 메모리 활동",
+         "gr_engine_active": "엔진 활동", "pcie_to_host": "PCIe 장치→호스트(헤더 포함)", "pcie_from_host": "PCIe 호스트→장치(헤더 포함)",
+         "read": "읽기", "write": "쓰기", "rx": "수신", "tx": "송신", "rx_phy": "포트 수신", "tx_phy": "포트 송신",
+         "dram_read": "DRAM 읽기", "dram_write": "DRAM 쓰기", "mbm_total": "코어 트래픽 전체(MBM)", "mbm_local": "코어 트래픽 로컬(MBM)",
+         "psi_cpu_some": "PSI cpu", "psi_io_some": "PSI io", "psi_memory_some": "PSI memory",
+         "context_switches": "문맥 전환", "cpu_migrations": "CPU 이동"}
+ORDER = ["task", "gpu", "link", "rnic", "memory", "mbm", "kernel"]          # 표의 줄 순서
+SHOWN = set(ORDER) - {"kernel"}
+
+
+def _fmt(v):
+    return "—" if v is None else f"{v:.3g}"
+
+
+def summary_html(summary, run):
+    """summary.json 의 작업 구간(없으면 실행 전체) → 요약 표."""
+    iv = next((i for i in summary.get("intervals", []) if i["name"] == "task"), (summary.get("intervals") or [None])[0])
+    if iv is None:
+        return ""
+    cols = {c["col"]: c for c in run.get("columns", [])}
+    util = {u["column"]: u for u in iv.get("utilization", [])}
+    rows = []
+    first = ["cpu_cores", "instructions", "cycles", "llc_miss_mem", "context_switches", "cpu_migrations"]
+
+    def order(col):
+        c = cols.get(col) or {}
+        ch, m = c.get("channel"), c.get("metric")
+        return (ORDER.index(ch) if ch in ORDER else len(ORDER), first.index(m) if m in first else len(first), col)
+    for col, st in sorted(iv["columns"].items(), key=lambda kv: order(kv[0])):
+        c = cols.get(col) or {}
+        metric = c.get("metric", "")
+        keep = c.get("channel") in SHOWN or (c.get("channel") == "kernel" and metric in ("psi_cpu_some", "psi_io_some",
+                                                                                      "psi_memory_some"))
+        if not keep or st.get("mean") is None or metric.endswith("_n") or not (st.get("max") or 0) > 0:
+            continue
+        if c.get("unit") == "GBps" and st["mean"] < 0.001 and (st.get("max") or 0) < 0.01:
+            continue              # 거의 0(초당 1 MB 미만)인 바이트 줄은 표를 어지럽힌다(타임라인에는 남는다)
+        u = util.get(col)
+        ucell = (f"{u['mean_pct']:.1f}% / {u['p95_pct']:.1f}%" if u and u.get("mean_pct") is not None
+                 else ("—" if not u else _e_reason(u.get("reason"))))
+        rows.append(f"<tr><td>{timeline._e('작업' if c.get('target') == 'task' else c.get('target'))}</td><td>{timeline._e(NAMES.get(metric, metric))}</td>"
+                    f"<td>{_fmt(st['mean'])}</td><td>{_fmt(st['p95'])}</td><td>{_fmt(st['max'])}</td>"
+                    f"<td>{timeline._e(UNIT.get(c.get('unit'), c.get('unit')))}</td><td>{ucell}</td></tr>")
+    t = summary.get("task") or {}
+    derived = iv.get("task") or {}
+    head = f"<h2>요약 — {'작업 구간' if iv['name'] == 'task' else '실행 전체'} ({iv['duration_s']}초)</h2>"
+    meta = ""
+    if t:
+        meta = (f"<p class=meta>명령 <code>{timeline._e(' '.join(t.get('argv') or []))}</code> · 상태 <b>{timeline._e(t.get('status'))}</b>"
+                + (f" · 종료 코드 <b>{t['exit_code']}</b>" if t.get("exit_code") is not None else "")
+                + (f" · 신호 <b>{t['signal']}</b>" if t.get("signal") else "")
+                + (f" · CPU {_fmt(derived['cpu_seconds'])}초 · IPC {_fmt(derived['ipc'])} · 메모리 요청 "
+                   f"{_fmt(derived['llc_miss_mem_GB'])} GB" if derived.get("ipc") is not None else "") + "</p>")
+    note = ("<p class=sub>평균은 각 값의 실제 창과 구간의 겹침으로 가중했다. 사용률은 분자 열 / 링크 용량(평균 / p95). "
+            "GPU 는 GPU 가 센 PCIe 몫(헤더 포함), NVMe·NIC 는 장치 쪽 바이트로 본 추정이다. 링크 전체 사용률은 직접 관측하지 못한다.</p>")
+    return (head + meta + "<table class=sum><tr><th>대상</th><th>지표</th><th>평균</th><th>p95</th><th>최대</th><th>단위</th>"
+            "<th>사용률 평균 / p95</th></tr>" + "".join(rows) + "</table>" + note)
+
+
+def _e_reason(text):
+    return f"<span title='{timeline._e(text)}'>—</span>" if text else "—"
+
+
 def render_run(out, window_s=None, refresh_s=None):
-    """실행 폴더 → 페이지 HTML. refresh_s 를 주면 수집 중 페이지(스스로 새로고침)."""
+    """실행 폴더 → 페이지 HTML. refresh_s 를 주면 수집 중 페이지(스스로 새로고침).
+    명령을 감싼 실행이면 제목이 '작업 프로파일', 타임라인에 작업 시작·끝 선, summary.json 이 있으면 요약 표."""
     with open(os.path.join(out, "topology.json"), encoding="utf-8") as f:
         topo = json.load(f)
     with open(os.path.join(out, "run.json"), encoding="utf-8") as f:
@@ -99,7 +165,15 @@ def render_run(out, window_s=None, refresh_s=None):
         sub = "수집 중 — 이 시점까지"
     else:
         sub = f"수집 끝 — 마지막 {_span(window_s)}" if window_s else "실행 전체"
-    return timeline.page(topo, run, rows, f"노드 모니터링 — {run.get('node')}", sub, refresh_s=refresh_s)
+    t = run.get("task") or {}
+    marks = [(n, t[k]) for n, k in (("작업 시작", "start_ms"), ("작업 끝", "end_ms")) if t.get(k)]
+    extra = ""
+    sp = os.path.join(out, "summary.json")
+    if os.path.exists(sp) and not refresh_s:
+        with open(sp, encoding="utf-8") as f:
+            extra = summary_html(json.load(f), run)
+    title = f"{'작업 프로파일' if t else '노드 모니터링'} — {run.get('node')}"
+    return timeline.page(topo, run, rows, title, sub, refresh_s=refresh_s, marks=marks, extra_html=extra)
 
 
 def failed_page(out, error):

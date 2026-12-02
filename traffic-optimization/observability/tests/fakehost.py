@@ -97,6 +97,14 @@ class FakeHost:
         (d / "rx_bytes").write_text(f"{rx}\n")
         (d / "tx_bytes").write_text(f"{tx}\n")
 
+    def ib_counters(self, dev, port=1, counters=None, hw=None):
+        base = self.sys / "class" / "infiniband" / dev / "ports" / str(port)
+        for sub, vals in (("counters", counters or {}), ("hw_counters", hw or {})):
+            d = base / sub
+            d.mkdir(parents=True, exist_ok=True)
+            for k, v in vals.items():
+                (d / k).write_text(f"{v}\n")
+
     # 자주 쓰는 모양 ------------------------------------------------------------------------
     def bridge(self, bdf, parent, gen=4, width=16, numa=-1):
         return self.func(bdf, parent, 0x060400, vendor=0x8086, device=0x347A, numa=numa, gen=gen, width=width)

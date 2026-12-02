@@ -386,6 +386,9 @@ def cmd_collect(args, env=None):
     if args.interval is not None and round(args.interval * 1000) < MIN_INTERVAL_MS:
         print(f"간격은 {MIN_INTERVAL_MS / 1000:g}초 이상이어야 한다: {args.interval:g}", file=sys.stderr)
         return 2         # 실행 폴더를 만들기 전에 거부한다
+    if args.html and not (args.html_every >= 1 and args.html_window > 0):
+        print("--html-every 는 1초 이상, --html-window 는 0보다 커야 한다(페이지 새로고침은 초 단위)", file=sys.stderr)
+        return 2
     if args.html and page.collides(args.out, args.html):
         print(f"{args.html}: 실행 폴더의 {page.collides(args.out, args.html)} 와 같은 파일이다", file=sys.stderr)
         return 2

@@ -300,3 +300,29 @@ def test_a_page_path_that_is_a_run_folder_file_is_refused(host, tmp_path):
     ft = FakeTime()
     run(env, out, ft, duration_s=3)
     assert main(["page", str(out), "--html", str(out / "run.json")]) == 2
+
+
+@pytest.mark.parametrize("opts", [["--html-every", "0"], ["--html-every", "0.5"], ["--html-window", "0"]])
+def test_page_refresh_options_are_checked_before_the_run_folder_is_made(host, tmp_path, opts):
+    from observability.__main__ import main
+    h, env, stats = host
+    out = tmp_path / "r"
+    assert main(["collect", "--out", str(out), "--duration", "1", "--html", str(tmp_path / "p.html"), *opts],
+                env=env) == 2
+    assert not out.exists()
+
+
+def test_page_command_checks_window_and_refresh(host, tmp_path):
+    from observability.__main__ import main
+    h, env, stats = host
+    ft = FakeTime()
+    run(env, tmp_path / "r", ft, duration_s=3)
+    for opts in (["--window", "0"], ["--refresh", "0"]):
+        assert main(["page", str(tmp_path / "r"), "--html", str(tmp_path / "p.html"), *opts]) == 2
+
+
+def test_a_sub_second_refresh_never_becomes_zero(host, tmp_path):
+    h, env, stats = host
+    c, _ = run(env, tmp_path / "r", FakeTime(), duration_s=2)
+    text = timeline.page(c.topo, c.run_doc(), [], "t", "s", refresh_s=0.2)
+    assert "<meta http-equiv='refresh' content='1'>" in text

@@ -221,7 +221,8 @@ svg .st{font-size:11px;fill:#33404d}svg .ax{font-size:10.5px;fill:#5b6876}
 
 def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=None):
     """토폴로지(위) + 타임라인(아래). refresh_s 를 주면 그 주기로 스스로 새로고침한다(모니터링)."""
-    meta = (f"<meta http-equiv='refresh' content='{int(refresh_s)}'>" if refresh_s else "")
+    # HTML 새로고침은 정수 초다. 0 이면 브라우저가 쉬지 않고 다시 읽으므로 1초 아래는 1초로 올린다.
+    meta = (f"<meta http-equiv='refresh' content='{max(1, round(refresh_s))}'>" if refresh_s else "")
     info = (f"<p class=meta>노드 <b>{_e(run.get('node'))}</b> · 모드 <b>{_e(run.get('mode'))}</b> · 간격 "
             f"<b>{run.get('interval_ms')} ms</b> · 상태 <b>{_e(run.get('status'))}</b> · 줄 {len(rows)}</p>")
     return (f"<!doctype html><html lang=ko><meta charset=utf-8>{meta}<meta name=viewport content='width=device-width,initial-scale=1'>"

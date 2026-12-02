@@ -135,6 +135,9 @@ def cmd_page(args):
         if not os.path.exists(os.path.join(args.run, name)):
             print(f"{args.run}: {name} 가 없다(collect 의 실행 폴더가 아니다)", file=sys.stderr)
             return 2
+    if (args.window is not None and not args.window > 0) or (args.refresh is not None and not args.refresh > 0):
+        print("--window 와 --refresh 는 0보다 커야 한다", file=sys.stderr)
+        return 2
     name = collides(args.run, args.html)
     if name:
         print(f"{args.html}: 실행 폴더의 {name} 와 같은 파일이다", file=sys.stderr)

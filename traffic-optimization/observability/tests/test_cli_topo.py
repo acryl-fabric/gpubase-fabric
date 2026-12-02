@@ -7,6 +7,7 @@
 
 """python -m observability topo: 텍스트·JSON·HTML. HTML 은 스크립트 없이 이스케이프한다."""
 import json
+import os
 import re
 
 import pytest
@@ -47,6 +48,9 @@ def test_files_and_text_tree(tmp_path, capsys):
     assert json.loads((out / "t.json").read_text())["node"] == "n1"
     assert (out / "t.html").read_text().startswith("<!doctype html>")
     assert sorted(p.name for p in out.iterdir()) == ["t.html", "t.json"]      # 임시 파일이 남지 않는다
+    mask = os.umask(0)
+    os.umask(mask)
+    assert (out / "t.json").stat().st_mode & 0o777 == 0o666 & ~mask
     cli.main(["topo", "--no-tools"], env=env)
     text = capsys.readouterr().out
     assert "소켓 1  NUMA 1 (CPU 32-63,96-127)" in text

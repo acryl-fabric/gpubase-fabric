@@ -7,7 +7,8 @@
 
 """python -m observability <명령>.
 
-  topo   노드의 PCIe 토폴로지(텍스트, JSON, HTML)
+  topo      노드의 PCIe 토폴로지(텍스트, JSON, HTML)
+  collect   통합 수집(실행 폴더에 시계열과 열 사전)
 """
 import argparse
 import sys
@@ -101,12 +102,29 @@ def parser():
     t.add_argument("--no-tools", action="store_true", help="lspci·nvidia-smi 를 부르지 않는다(sysfs 만)")
     t.add_argument("--node", help="출력에 적을 노드 이름")
     t.set_defaults(func=cmd_topo)
+
+    c = sub.add_parser("collect", help="통합 수집", description="틱 격자에 맞춰 장치·커널 카운터를 모아 실행 폴더에 남긴다")
+    c.add_argument("--out", required=True, metavar="DIR", help="실행 폴더(없거나 비어 있어야 한다)")
+    c.add_argument("--mode", choices=("always", "profile"), default="always",
+                   help="always: 상시(기본 1 s, 가벼운 항목) | profile: 작업 프로파일(기본 0.1 s, 항목 많이)")
+    c.add_argument("-i", "--interval", type=float, metavar="SEC", help="간격(초, 0.01 이상). 기본은 모드에 따른다")
+    c.add_argument("--duration", type=float, metavar="SEC", help="이 시간만큼 모으고 끝낸다(없으면 Ctrl-C 까지)")
+    c.add_argument("--channels", metavar="LIST", help="쓸 채널(쉼표). 기본은 전부: link,rnic,pause,kernel")
+    c.add_argument("--no-tools", action="store_true", help="토폴로지 덧붙이기에서 lspci·nvidia-smi 를 부르지 않는다")
+    c.add_argument("--node", help="run.json 에 적을 노드 이름(기본 호스트 이름)")
+    c.set_defaults(func=_collect)
     return ap
+
+
+def _collect(args, env=None):
+    from .collect import cmd_collect
+    return cmd_collect(args, env)
 
 
 def main(argv=None, env=None):
     """env: 테스트가 가짜 호스트를 넣는다. 없으면 실제 호스트."""
     args = parser().parse_args(argv)
+    args.argv = list(sys.argv[1:] if argv is None else argv)
     return args.func(args, env)
 
 

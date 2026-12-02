@@ -1,0 +1,275 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""통합 수집: 틱 격자에 맞춰 묶음별로 읽고 실행 폴더에 남긴다.
+
+실행 폴더(DIR)
+  .lock          실행 중 점유 표시(O_EXCL 로 만든다)
+  run.json       gpubase-fabric.observation-run/v1alpha1: 설정, 가용성, 열 사전, 상태
+  topology.json  gpubase-fabric.topology/v1alpha1
+  series.csv     한 줄 = 한 틱. 고정 열, 묶음별 창·상태·실패 열, 값 열
+  events.jsonl   사람이 읽는 실패·복구 기록(상한 있음, 계약 밖)
+
+규칙
+- 틱은 UTC 간격 배수(clock.TickGrid). 첫 틱은 기준 스냅샷만 읽고 줄을 쓰지 않는다.
+- 모든 묶음은 첫 틱에 기준 스냅샷을 잡는다. 주기가 간격보다 긴 묶음은 그 뒤 격자점 번호가 주기의 배수일
+  때만 읽는다(노드가 달라도 같은 틱에 읽는다). 그래서 첫 창은 주기보다 짧을 수 있다. 읽지 않은 줄은
+  status=skip, 값·창 열은 빈 칸이다.
+- 묶음의 창 = 직전 성공 읽기 ~ 이번 읽기(스냅샷 읽기 중앙 시각). 읽기가 실패하면 창이 비고, 다음 성공
+  읽기의 창이 그만큼 길다.
+- 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → run.json 최종 상태 → .lock 삭제.
+"""
+import csv
+import io
+import json
+import os
+import signal
+import socket
+import time
+import uuid
+
+from . import VERSION
+from . import topology as tp
+from . import topology_enrich
+from .channels.base import compute, group_status
+from .channels.kernel import KernelChannel
+from .channels.link import LinkChannel
+from .channels.pause import PauseChannel
+from .channels.rnic import RnicChannel
+from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
+from .run import ColumnSet, dumps, write_atomic
+
+RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
+DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
+EVENTS_MAX = 10000
+CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel}
+
+
+class RunFolderError(RuntimeError):
+    pass
+
+
+def claim(out):
+    """실행 폴더를 점유한다: 비었는지 보고 → .lock 을 O_EXCL 로 만들고 → 다시 본다."""
+    os.makedirs(out, exist_ok=True)
+    if [n for n in os.listdir(out) if n != ".lock"]:
+        raise RunFolderError(f"{out}: 비어 있지 않다(실행 하나에 폴더 하나)")
+    try:
+        fd = os.open(os.path.join(out, ".lock"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        raise RunFolderError(f"{out}: 다른 수집이 쓰고 있다(.lock)") from None
+    os.write(fd, f"{os.getpid()}\n".encode())
+    os.close(fd)
+    if [n for n in os.listdir(out) if n != ".lock"]:
+        os.unlink(os.path.join(out, ".lock"))
+        raise RunFolderError(f"{out}: 점유하는 사이 다른 파일이 생겼다")
+
+
+class Events:
+    def __init__(self, path):
+        self.f = open(path, "a", encoding="utf-8")
+        self.n, self.dropped = 0, {}
+
+    def add(self, utc_ms, kind, **kw):
+        if self.n >= EVENTS_MAX:
+            self.dropped[kind] = self.dropped.get(kind, 0) + 1
+            return
+        self.f.write(json.dumps({"t_ms": utc_ms, "kind": kind, **kw}, ensure_ascii=False) + "\n")
+        self.f.flush()
+        self.n += 1
+
+    def close(self):
+        self.f.close()
+
+
+class Collector:
+    def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
+                 node=None, argv=None, clock=None, sleep=time.sleep):
+        self.env, self.out, self.mode = env, out, mode
+        self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
+        self.duration_s = duration_s
+        self.names = list(channels or CHANNELS)
+        self.tools, self.node, self.argv = tools, node, argv or []
+        self.clock = clock or Clock()
+        self.sleep = sleep
+        self.stopping = False
+        self.status = "running"
+        self.claimed = False
+
+    # ------------------------------------------------------------------ 준비
+    def prepare(self):
+        claim(self.out)
+        self.claimed = True
+        env = self.env
+        self.topo = tp.build(env, node=self.node)
+        topology_enrich.enrich(self.topo, env, tools=self.tools)
+        self.channels, fields, avail, groups = [], [], [], {}
+        for name in self.names:
+            ch = CHANNELS[name]()
+            if isinstance(ch, PauseChannel):
+                ch.deadline_s = self.interval_ms / 2000
+            f, a = ch.probe(env, self.topo, self.mode)
+            self.channels.append(ch)
+            fields += f
+            avail += [x.as_dict() for x in a]
+            for g, min_ms in ch.groups(self.mode).items():
+                if any(x.group == g for x in f):
+                    ticks = max(1, -(-max(min_ms, self.interval_ms) // self.interval_ms))
+                    groups[g] = {"channel": ch, "period_ticks": ticks, "period_ms": ticks * self.interval_ms}
+        self.groups = groups
+        self.columns = ColumnSet(fields, list(groups))
+        self.fields_by_group = {g: [f for f in self.columns.fields if f.group == g] for g in groups}
+        self.availability = avail
+        self.run_id = str(uuid.uuid4())
+        self.started_ms = self.clock.utc_ms(self.clock.now())
+        write_atomic(os.path.join(self.out, "topology.json"), dumps(self.topo))
+        self.write_run_json()
+        self.csv_f = open(os.path.join(self.out, "series.csv"), "w", newline="", encoding="utf-8")
+        self.header = self.columns.header()
+        self._write_row(self.header)
+        self.events = Events(os.path.join(self.out, "events.jsonl"))
+        self.rows = 0
+
+    def run_doc(self, ended_ms=None):
+        return {
+            "schema": RUN_SCHEMA, "run_id": self.run_id, "node": self.node or socket.gethostname(),
+            "tool_version": VERSION, "argv": self.argv, "mode": self.mode, "interval_ms": self.interval_ms,
+            "mono0": self.clock.mono0, "wall0_ms": round(self.clock.wall0 * 1000),
+            "started_ms": self.started_ms, "ended_ms": ended_ms, "status": self.status,
+            "rows": getattr(self, "rows", 0),
+            "groups": {g: {"channel": v["channel"].name, "period_ms": v["period_ms"]} for g, v in self.groups.items()},
+            "availability": self.availability, "columns": self.columns.dictionary(),
+            "events_dropped": getattr(getattr(self, "events", None), "dropped", {}),
+        }
+
+    def write_run_json(self, ended_ms=None):
+        write_atomic(os.path.join(self.out, "run.json"), dumps(self.run_doc(ended_ms)))
+
+    def _write_row(self, cells):
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="\n").writerow(cells)
+        self.csv_f.write(buf.getvalue())     # 줄 하나를 한 번에 쓴다
+        self.csv_f.flush()
+
+    # ------------------------------------------------------------------ 한 틱
+    def _read(self, g, tick_ms):
+        info = self.groups[g]
+        try:
+            return info["channel"].read(self.env, g, self.clock), "ok"
+        except Exception as e:        # 채널 하나가 죽어도 다른 묶음은 계속한다
+            self.events.add(tick_ms, "read_error", group=g, error=f"{type(e).__name__}: {e}")
+            return None, "error"
+
+    def tick(self, tick_ms, skipped, prev):
+        start = self.clock.now()
+        index = tick_ms // self.interval_ms
+        row = {"tick_ms": tick_ms, "t_end": iso_utc(tick_ms), "skipped_ticks": skipped,
+               "window_ok": int(self.clock.utc_ms(start) - tick_ms <= 0.2 * self.interval_ms)}
+        for g, info in self.groups.items():
+            # 기준 스냅샷은 모든 묶음이 첫 틱에 잡는다. 그 뒤로는 격자점 번호가 주기의 배수일 때만 읽는다
+            if g in prev and index % info["period_ticks"]:
+                row[f"status.{g}"] = "skip"
+                continue
+            snap, st = self._read(g, tick_ms)
+            if snap is None:
+                row[f"status.{g}"] = st
+                continue
+            old = prev.get(g)
+            values, fail, reset = compute(self.fields_by_group[g], old, snap)
+            prev[g] = snap
+            if old is None:            # 이 묶음의 첫 스냅샷(기준)
+                row[f"status.{g}"] = "skip"
+                continue
+            row.update(values)
+            row[f"status.{g}"] = group_status(values, fail, reset)
+            row[f"fail.{g}"] = " ".join(f"{t}={c}" for t, c in sorted(fail.items()))
+            row[f"win.{g}.start_ms"] = self.clock.utc_ms(old.t)
+            row[f"win.{g}.end_ms"] = self.clock.utc_ms(snap.t)
+            if fail:
+                self.events.add(tick_ms, "fail", group=g, targets=fail)
+        row["read_ms"] = round((self.clock.now() - start) * 1000, 3)
+        return row
+
+    def _fmt(self, v):
+        if v is None:
+            return ""
+        if isinstance(v, float):
+            return f"{v:.6g}"
+        return v
+
+    # ------------------------------------------------------------------ 돌리기
+    def run(self):
+        try:
+            self.prepare()
+            grid = TickGrid(self.clock, self.interval_ms)
+            first, prev, skipped = None, {}, 0
+            while not self.stopping:
+                grid.sleep_until_next(self.sleep)
+                tick_ms = grid.next_ms
+                if first is None:
+                    first = tick_ms
+                row = self.tick(tick_ms, skipped, prev)
+                if tick_ms != first:
+                    self._write_row([self._fmt(row.get(c)) for c in self.header])
+                    self.rows += 1
+                skipped = grid.advance(self.clock.now())
+                if skipped:
+                    self.events.add(tick_ms, "skipped_ticks", count=skipped)
+                if self.duration_s is not None and grid.next_ms - first > self.duration_s * 1000:
+                    break
+            self.status = "interrupted" if self.stopping else "finished"
+        except KeyboardInterrupt:
+            self.status = "interrupted"
+        except Exception:
+            self.status = "failed"
+            raise
+        finally:
+            self.finish()
+        return self.status
+
+    def finish(self):
+        if not self.claimed:          # 점유하지 못했으면 아무것도 건드리지 않는다
+            return
+        if getattr(self, "csv_f", None):
+            self.csv_f.close()
+        if getattr(self, "events", None):
+            self.events.close()
+        if getattr(self, "columns", None) is not None:
+            self.write_run_json(self.clock.utc_ms(self.clock.now()))
+        lock = os.path.join(self.out, ".lock")
+        if os.path.exists(lock):
+            os.unlink(lock)
+
+    def stop(self, *_):
+        self.stopping = True
+
+
+def cmd_collect(args, env=None):
+    from .hostenv import HostEnv
+    env = env or HostEnv()
+    import sys
+    names = args.channels.split(",") if args.channels else None
+    for n in names or []:
+        if n not in CHANNELS:
+            print(f"알 수 없는 채널: {n} (가능: {', '.join(CHANNELS)})", file=sys.stderr)
+            return 2
+    if args.interval is not None and round(args.interval * 1000) < MIN_INTERVAL_MS:
+        print(f"간격은 {MIN_INTERVAL_MS / 1000:g}초 이상이어야 한다: {args.interval:g}", file=sys.stderr)
+        return 2         # 실행 폴더를 만들기 전에 거부한다
+    c = Collector(env, args.out, mode=args.mode, interval_ms=round(args.interval * 1000) if args.interval else None,
+                  duration_s=args.duration, channels=names, tools=not args.no_tools, node=args.node,
+                  argv=getattr(args, "argv", None))
+    old = {s: signal.signal(s, c.stop) for s in (signal.SIGTERM,)}
+    try:
+        status = c.run()
+    except RunFolderError as e:
+        print(e, file=sys.stderr)
+        return 2
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+    return 0 if status in ("finished", "interrupted") else 1

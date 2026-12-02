@@ -20,6 +20,9 @@ def write_atomic(path, text):
     path = os.fspath(path)
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    mask = os.umask(0)
+    os.umask(mask)
+    os.fchmod(fd, 0o666 & ~mask)        # mkstemp 는 0600 으로 만든다. 다른 출력 파일처럼 umask 를 따른다
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)

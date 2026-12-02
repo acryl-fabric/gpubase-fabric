@@ -198,8 +198,9 @@ def _refs(env, bdf):
 
 # --------------------------------------------------------------------------- 만들기
 
-def build(env=None, include_all=False, node=None):
-    """sysfs 를 읽어 토폴로지 dict 를 만든다(JSON 으로 그대로 쓸 수 있다)."""
+def build(env=None, include_all=False, node=None, pairs="default"):
+    """sysfs 를 읽어 토폴로지 dict 를 만든다(JSON 으로 그대로 쓸 수 있다).
+    pairs: "default"(GPU·NIC·NVMe 사이의 정해진 조합) | "all"(모든 장치 쌍) | "none"."""
     env = env or HostEnv()
     names = env.listdir(PCI_DEVICES)
     status = "ok" if names is not None else "missing"
@@ -296,7 +297,7 @@ def build(env=None, include_all=False, node=None):
         h["numa"] = _numa_id(under.pop()) if len(under) == 1 else None
     numa = read_numa(env)
     sockets = sorted({n["socket"] for n in numa if n["socket"]}, key=lambda s: int(s.split(":")[1]))
-    return {
+    topo = {
         "schema": SCHEMA,
         "node": node,
         "sources": {"sysfs": status},
@@ -309,6 +310,8 @@ def build(env=None, include_all=False, node=None):
         "netdevs": netdevs,
         "rdma_ports": rdma_ports,
     }
+    topo["pairs"] = device_pairs(topo, pairs) if pairs != "none" else []
+    return topo
 
 
 def _role(bdf, parent, children, kind_of):
@@ -346,4 +349,72 @@ def path_to_host(topo, item_id):
     while x is not None and x not in out:
         out.append(x)
         x = parents.get(x)
+    return out
+
+
+# --------------------------------------------------------------------------- 장치 쌍
+
+DEFAULT_PAIRS = {("gpu", "gpu"), ("gpu", "nic"), ("gpu", "nvme"), ("nic", "nic"), ("nic", "nvme")}
+
+
+def _units(topo):
+    """브리지 → 셈 단위. PCIe 스위치는 상향 포트와 하향 포트들을 합쳐 하나로 센다(nvidia-smi 의 PIX 와 같은 뜻)."""
+    roles = {b["id"]: b for b in topo["bridges"]}
+    out = {}
+    for bid, b in roles.items():
+        out[bid] = b["parent"] if b["role"] == "switch_down" and b["parent"] in roles else bid
+    return out
+
+
+def relation(topo, a, b):
+    """두 장치 사이의 PCIe 관계: SAME(같은 장치의 다른 기능) | PIX | PXB | PHB | NODE | SYS | None(모름).
+
+    PIX: 브리지(스위치는 하나로 센다) 하나만 지난다 · PXB: 여러 브리지, 호스트 브리지는 지나지 않는다 ·
+    PHB: 같은 호스트 브리지 · NODE: 같은 NUMA 노드의 다른 호스트 브리지 · SYS: NUMA 노드(소켓 간 링크)를 건넌다.
+    """
+    devs = {d["id"]: d for d in topo["devices"]}
+    da, db = devs[a], devs[b]
+    la, lb = da["link"], db["link"]
+    if la is not None and la == lb:
+        return "SAME"
+    pa, pb = path_to_host(topo, a)[1:], path_to_host(topo, b)[1:]
+    common = [x for x in pa if x in pb]
+    if common:
+        lca = common[0]
+        if lca.startswith("hb:"):
+            return "PHB"
+        units = _units(topo)
+        below_a = pa[:pa.index(lca)]
+        below_b = pb[:pb.index(lca)]
+        crossed = {units.get(x, x) for x in below_a + below_b + [lca] if not x.startswith("hb:")}
+        return "PIX" if len(crossed) == 1 else "PXB"
+    if da["numa"] is None or db["numa"] is None:
+        return None
+    return "NODE" if da["numa"] == db["numa"] else "SYS"
+
+
+def _links_to_host(topo, item_id):
+    links = {x["id"]: x.get("link") for x in topo["bridges"] + topo["devices"]}
+    return [links[x] for x in path_to_host(topo, item_id) if links.get(x)]
+
+
+def device_pairs(topo, mode="default"):
+    """장치 쌍 목록. VF 는 PF 와 경로가 같아 빼고, 같은 장치의 기능 쌍도 뺀다(관계가 늘 SAME 이다)."""
+    sock = {n["id"]: n["socket"] for n in topo["numa"]}
+    devs = [d for d in topo["devices"] if not d["physfn"]]
+    out = []
+    for i, a in enumerate(devs):
+        for b in devs[i + 1:]:
+            if a["link"] is not None and a["link"] == b["link"]:
+                continue
+            kinds = tuple(sorted((a["kind"], b["kind"])))
+            if mode == "default" and kinds not in DEFAULT_PAIRS:
+                continue
+            same_numa = None if a["numa"] is None or b["numa"] is None else a["numa"] == b["numa"]
+            sa, sb = sock.get(a["numa"]), sock.get(b["numa"])
+            shared = [l for l in _links_to_host(topo, a["id"]) if l in _links_to_host(topo, b["id"])]
+            out.append({"a": a["id"], "b": b["id"], "kinds": [a["kind"], b["kind"]],
+                        "pcie": relation(topo, a["id"], b["id"]), "same_numa": same_numa,
+                        "cross_socket": None if sa is None or sb is None else sa != sb,
+                        "shared_links": shared})
     return out

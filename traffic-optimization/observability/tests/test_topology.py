@@ -198,3 +198,64 @@ def test_no_pci_tree_gives_an_empty_topology_with_status(tmp_path):
     t = tp.build(HostEnv(root=tmp_path))
     assert t["sources"] == {"sysfs": "missing"}
     assert t["devices"] == [] and t["links"] == [] and t["numa"] == []
+
+
+# --------------------------------------------------------------------------- 장치 쌍
+
+def pair(t, a, b):
+    return next(p for p in t["pairs"] if {p["a"], p["b"]} == {a, b})
+
+
+def test_dev_node_pairs(node):
+    gg = pair(node, "0000:31:00.0", "0000:4b:00.0")
+    assert (gg["pcie"], gg["same_numa"], gg["cross_socket"], gg["shared_links"]) == ("NODE", True, False, [])
+    gn = pair(node, "0000:31:00.0", "0000:98:00.0")
+    assert (gn["pcie"], gn["cross_socket"]) == ("SYS", True)
+    assert pair(node, "0000:17:00.0", "0000:31:00.0")["pcie"] == "NODE"
+    ids = {frozenset((p["a"], p["b"])) for p in node["pairs"]}
+    assert frozenset(("0000:17:00.0", "0000:17:00.1")) not in ids     # 같은 장치의 기능끼리는 늘 SAME
+    assert not any("0000:03:00.0" in (p["a"], p["b"]) for p in node["pairs"])   # 화면 장치는 기본 쌍이 아니다
+
+
+def test_pairs_all_and_none(tmp_path):
+    h = dev_node(tmp_path)
+    assert any("0000:03:00.0" in (p["a"], p["b"]) for p in build(h, pairs="all")["pairs"])
+    assert build(h, pairs="none")["pairs"] == []
+
+
+def _switch(tmp_path):
+    h = FakeHost(tmp_path)
+    hb = h.host_bridge(0, 0x30)
+    h.bridge("0000:30:02.0", hb)
+    h.bridge("0000:31:00.0", "0000:30:02.0")
+    for dev in range(3):
+        h.bridge(f"0000:32:{dev:02x}.0", "0000:31:00.0")
+    h.gpu("0000:33:00.0", "0000:32:00.0")
+    h.gpu("0000:34:00.0", "0000:32:01.0")
+    h.bridge("0000:35:00.0", "0000:32:02.0")       # 2단 스위치
+    h.bridge("0000:36:00.0", "0000:35:00.0")
+    h.nic("0000:37:00.0", "0000:36:00.0", rdma=("mlx5_0",))
+    hb2 = h.host_bridge(0, 0x40)
+    h.bridge("0000:40:02.0", hb2)
+    h.gpu("0000:41:00.0", "0000:40:02.0", numa=-1)
+    return build(h)
+
+
+def test_switch_pairs_count_a_switch_as_one_bridge(tmp_path):
+    t = _switch(tmp_path)
+    gg = pair(t, "0000:33:00.0", "0000:34:00.0")
+    assert gg["pcie"] == "PIX"
+    assert gg["shared_links"] == ["link:0000:31:00"]          # 루트 포트 ↔ 스위치 링크를 같이 쓴다
+    assert pair(t, "0000:33:00.0", "0000:37:00.0")["pcie"] == "PXB"
+    unknown = pair(t, "0000:33:00.0", "0000:41:00.0")
+    assert (unknown["pcie"], unknown["same_numa"], unknown["cross_socket"]) == (None, None, None)
+
+
+def test_devices_on_one_host_bridge_are_phb(tmp_path):
+    h = FakeHost(tmp_path)
+    hb = h.host_bridge(0, 0x30)
+    h.bridge("0000:30:02.0", hb)
+    h.bridge("0000:30:03.0", hb)
+    h.gpu("0000:31:00.0", "0000:30:02.0")
+    h.nic("0000:32:00.0", "0000:30:03.0")
+    assert pair(build(h), "0000:31:00.0", "0000:32:00.0")["pcie"] == "PHB"

@@ -48,6 +48,7 @@ from .channels.mbm import MbmChannel
 from .channels.memory import MemoryChannel
 from .channels.pause import PauseChannel
 from .channels.rnic import RnicChannel
+from .channels.task import TaskChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
 from . import page
 from .run import ColumnSet, dumps, write_atomic
@@ -58,7 +59,7 @@ DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
 EVENTS_MAX = 10000
 PAGE_WAIT_S = 30          # 끝낼 때 수집 중 페이지 프로세스를 기다리는 상한
 CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel,
-            "memory": MemoryChannel, "mbm": MbmChannel, "gpu": GpuChannel}
+            "memory": MemoryChannel, "mbm": MbmChannel, "gpu": GpuChannel, "task": TaskChannel}
 
 
 class RunFolderError(RuntimeError):
@@ -121,7 +122,8 @@ class Collector:
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
-        self.names = list(channels or CHANNELS)
+        # task 채널은 명령을 감쌀 때만, 그리고 감싸면 늘 켠다(--channels 와 상관없이)
+        self.names = [n for n in (channels or CHANNELS) if n != "task"] + (["task"] if task is not None else [])
         self.tools, self.node, self.argv = tools, node, argv or []
         self.clock = clock or Clock()
         self.sleep = sleep
@@ -149,6 +151,8 @@ class Collector:
             ch = CHANNELS[name]()
             if isinstance(ch, PauseChannel):
                 ch.deadline_s = self.interval_ms / 2000
+            if isinstance(ch, TaskChannel):
+                ch.pid = self.task.pid if self.task is not None else None
             if isinstance(ch, GpuChannel):    # 상시: 간격의 절반(1 s → 500 ms), 프로파일: 100 ms
                 ch.dcgm_ms = 100 if self.mode == "profile" else max(100, self.interval_ms // 2)
             f, a = ch.probe(env, self.topo, self.mode)

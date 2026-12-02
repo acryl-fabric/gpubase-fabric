@@ -170,11 +170,11 @@ class HostEnv:
     def _perf_impl(self):
         return self._perf if self._perf is not None else _real_perf()
 
-    def perf_open(self, pmu_type, config, cpu):
+    def perf_open(self, pmu_type, config, cpu, pid=-1, flags=0):
         """perf 카운터 하나를 연다 → (상태, 핸들). 상태: ok | denied | unsupported | error."""
         impl = self._perf_impl()
         try:
-            return "ok", impl.open(pmu_type, config, cpu)
+            return "ok", impl.open(pmu_type, config, cpu, pid, flags)
         except OSError as e:
             from .perfev import status_of
             return status_of(e.errno), None

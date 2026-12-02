@@ -21,7 +21,7 @@ class Recorder:
     def __init__(self, err=None):
         self.err, self.calls = err, []
 
-    def open(self, ptype, config, cpu):
+    def open(self, ptype, config, cpu, pid=-1, flags=0):
         self.calls.append(("open", ptype, config, cpu))
         if self.err:
             raise OSError(self.err, "x")

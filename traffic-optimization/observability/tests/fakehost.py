@@ -221,3 +221,40 @@ def dev_node(root):
     h.func("0000:02:00.0", "0000:00:1c.3", 0x060400, vendor=0x1A03, device=0x1150, numa=0, gen=2, width=1)
     h.func("0000:03:00.0", "0000:02:00.0", 0x030000, vendor=0x1A03, device=0x2000, numa=0)   # 링크 속성 없음
     return h
+
+
+class FakePerf:
+    """HostEnv(perf=...) 에 넣는 가짜 perf. 카운터 열쇠 = (type, config, cpu, pid).
+    deny 에 (type, cpu) 를 넣으면 EACCES, deny_flags 에 비트를 넣으면 그 비트가 없는 열기를 EACCES(커널 쪽 거부 흉내),
+    missing_types 에 type 을 넣으면 ENOENT. mux 에 열쇠를 넣으면 다중화된 것처럼 실제로 센 시간이 짧다."""
+
+    def __init__(self):
+        self.counts, self.opened, self.flags, self.closed = {}, {}, {}, []
+        self.deny, self.deny_flags, self.missing_types, self.mux = set(), 0, set(), set()
+        self.next = 100
+
+    def open(self, ptype, config, cpu, pid=-1, flags=0):
+        import errno
+        if (ptype, cpu) in self.deny or (self.deny_flags and not flags & self.deny_flags):
+            raise OSError(errno.EACCES, "denied")
+        if ptype in self.missing_types:
+            raise OSError(errno.ENOENT, "no such event")
+        h, self.next = self.next, self.next + 1
+        k = (ptype, config, cpu, pid)
+        self.opened[h], self.flags[h] = k, flags
+        self.counts.setdefault(k, 0)
+        return h
+
+    def read(self, h):
+        k = self.opened[h]
+        return self.counts[k], 1000, 400 if k in self.mux else 1000
+
+    def close(self, h):
+        self.closed.append(h)
+
+    def add(self, n, **match):
+        """match(ptype, config, cpu, pid 가운데 일부)에 맞는 모든 카운터에 n 을 더한다."""
+        names = ("ptype", "config", "cpu", "pid")
+        for k in self.counts:
+            if all(k[names.index(m)] == v for m, v in match.items()):
+                self.counts[k] += n

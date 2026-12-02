@@ -17,7 +17,7 @@ from observability.clock import Clock
 from observability.collect import Collector, RunFolderError
 from observability.hostenv import HostEnv, Result
 
-from fakehost import dev_node
+from fakehost import FakePerf, dev_node
 from test_channel_pause import MLX5
 
 WALL0 = 1_800_000_000.0
@@ -56,7 +56,8 @@ def host(tmp_path):
     h.irq_counts(200, [0] * 128)
     stats = {"ens9f0np0": dict(MLX5), "ens9f1np1": dict(MLX5)}
     env = HostEnv(root=h.root, ethtool=lambda i: ("ok", dict(stats[i])) if i in stats else ("missing", {}),
-                  runner=lambda cmd, timeout: Result("missing", None, "", ""))      # dcgmi 가 없는 노드
+                  runner=lambda cmd, timeout: Result("missing", None, "", ""),       # dcgmi 가 없는 노드
+                  perf=FakePerf())
     return h, env, stats
 
 

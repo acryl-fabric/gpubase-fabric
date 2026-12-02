@@ -22,6 +22,12 @@ import struct
 SYSCALL = {"x86_64": 298, "aarch64": 241}
 FORMAT_TOTAL_TIME_ENABLED, FORMAT_TOTAL_TIME_RUNNING = 1, 2
 FLAG_FD_CLOEXEC = 8
+# perf_event_attr.flags 비트
+DISABLED, INHERIT, EXCLUDE_KERNEL, EXCLUDE_HV, ENABLE_ON_EXEC = 1 << 0, 1 << 1, 1 << 5, 1 << 6, 1 << 12
+# 일반 이벤트(type, config): PERF_TYPE_HARDWARE = 0, PERF_TYPE_SOFTWARE = 1
+HARDWARE, SOFTWARE = 0, 1
+GENERIC = {"cycles": (HARDWARE, 0), "instructions": (HARDWARE, 1), "cache-misses": (HARDWARE, 3),
+           "task-clock": (SOFTWARE, 1), "context-switches": (SOFTWARE, 3), "cpu-migrations": (SOFTWARE, 4)}
 
 
 class _Attr(ctypes.Structure):
@@ -47,12 +53,13 @@ class RealPerf:
         self._libc = ctypes.CDLL(None, use_errno=True)
         self._libc.syscall.restype = ctypes.c_long
 
-    def open(self, pmu_type, config, cpu):
+    def open(self, pmu_type, config, cpu, pid=-1, flags=0):
+        """pid=-1·cpu=N: 그 CPU 전체(uncore 는 소켓). pid=P·cpu=-1: 그 작업(flags 에 INHERIT 면 자식·스레드 포함)."""
         if self._nr is None:
             raise OSError(errno.ENOSYS, f"{platform.machine()}: perf_event_open 번호를 모른다")
-        a = _Attr(type=pmu_type, size=ctypes.sizeof(_Attr), config=config,
+        a = _Attr(type=pmu_type, size=ctypes.sizeof(_Attr), config=config, flags=flags,
                   read_format=FORMAT_TOTAL_TIME_ENABLED | FORMAT_TOTAL_TIME_RUNNING)
-        fd = self._libc.syscall(ctypes.c_long(self._nr), ctypes.byref(a), ctypes.c_int(-1), ctypes.c_int(cpu),
+        fd = self._libc.syscall(ctypes.c_long(self._nr), ctypes.byref(a), ctypes.c_int(pid), ctypes.c_int(cpu),
                                 ctypes.c_int(-1), ctypes.c_ulong(FLAG_FD_CLOEXEC))
         if fd < 0:
             e = ctypes.get_errno()

@@ -20,7 +20,8 @@ import time
 from . import topology_html
 
 PLOT_W, STRIP_H, LABEL_W, STAT_X = 860, 58, 230, 40
-COLORS = {"gpu": "#2e7d32", "rnic": "#1565c0", "nic": "#4f7fae", "nvme": "#c96a12", "memory": "#b5473a", "node": "#6a4fb3"}
+COLORS = {"gpu": "#2e7d32", "rnic": "#1565c0", "nic": "#4f7fae", "nvme": "#c96a12", "memory": "#b5473a", "node": "#6a4fb3",
+          "task": "#455a64"}
 
 
 def _e(s):
@@ -48,6 +49,18 @@ def strips(topo, columns):
     y 최대: 숫자 = 용량, None = 차트마다 자동, "shared:<이름>" = 같은 이름의 차트끼리 같은 축(소켓끼리 비교)."""
     out = []
     links = {l["id"]: l for l in topo["links"]}
+    tc = {c["metric"]: col for col, c in _series(columns, lambda c: c.get("channel") == "task")}
+    if tc:                 # 감싼 작업: 맨 위
+        charts = []
+        if "cpu_cores" in tc:
+            charts.append(("CPU 사용 (코어 수)", None, "코어", [("코어", tc["cpu_cores"], False)]))
+        if "llc_miss_mem" in tc:
+            charts.append(("메모리 요청 (LLC 미스, 추정)", "shared:memory", "GB/s", [("LLC 미스 × 64 B", tc["llc_miss_mem"], False)]))
+        ic = [(n, tc[m], m == "cycles") for m, n in (("instructions", "명령어"), ("cycles", "사이클")) if m in tc]
+        if ic:
+            charts.append(("명령어·사이클", None, "G/s", ic))
+        if charts:
+            out.append(("작업", "감싼 명령과 그 자식·스레드", "task", charts))
     for d in topo["devices"]:
         if d.get("physfn") or d["kind"] not in ("gpu", "nic", "nvme"):
             continue

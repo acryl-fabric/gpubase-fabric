@@ -16,40 +16,10 @@ from observability.channels.memory import MemoryChannel
 from observability.hostenv import HostEnv
 
 from channel_util import StepClock, two_reads
-from fakehost import dev_node
+from fakehost import FakePerf, dev_node
 from test_collect import host        # noqa: F401  (fixture)
 
 PER_COUNT = 6.103515625e-5 * (1 << 20)          # = 64 바이트
-
-
-class FakePerf:
-    """(type, config, cpu) 마다 카운터 하나. deny 에 넣은 (type, cpu) 는 EACCES, mux 는 다중화된 것처럼."""
-
-    def __init__(self):
-        self.counts, self.opened, self.closed = {}, {}, []
-        self.deny, self.mux = set(), set()
-        self.next = 100
-
-    def open(self, ptype, config, cpu):
-        if (ptype, cpu) in self.deny:
-            raise OSError(errno.EACCES, "denied")
-        h, self.next = self.next, self.next + 1
-        self.opened[h] = (ptype, config, cpu)
-        self.counts.setdefault((ptype, config, cpu), 0)
-        return h
-
-    def read(self, h):
-        k = self.opened[h]
-        return self.counts[k], 1000, 400 if k in self.mux else 1000
-
-    def close(self, h):
-        self.closed.append(h)
-
-    def add(self, config, cpu, n):
-        """그 config·CPU 의 모든 PMU 인스턴스에 n 씩."""
-        for k in self.counts:
-            if k[1] == config and k[2] == cpu:
-                self.counts[k] += n
 
 
 READ, WRITE, CAS_READ = 0x20FF, 0x21FF, 0x0F04
@@ -76,9 +46,9 @@ def test_free_running_counters_give_dram_bytes_per_socket(tmp_path):
     assert not [k for k in perf.counts if k[1] == CAS_READ]          # CAS 카운터는 열지 않는다(두 번 세지 않게)
 
     def traffic():
-        perf.add(READ, 32, 10_000_000)       # 소켓 1, 인스턴스 2개 × 1천만 × 64 B = 1.28 GB
-        perf.add(WRITE, 32, 5_000_000)
-        perf.add(READ, 0, 1_000_000)
+        perf.add(10_000_000, config=READ, cpu=32)       # 소켓 1, 인스턴스 2개 × 1천만 × 64 B = 1.28 GB
+        perf.add(5_000_000, config=WRITE, cpu=32)
+        perf.add(1_000_000, config=READ, cpu=0)
     vals, fail = two_reads(ch, fields, env, "imc", StepClock(), traffic)
     assert vals["socket:1|dram_read"] == pytest.approx(1.28)
     assert vals["socket:1|dram_write"] == pytest.approx(0.64)
@@ -127,8 +97,8 @@ def test_a_multiplexed_counter_empties_its_socket_for_that_tick(tmp_path):
     h, env, perf, ch, fields, avail = setup(tmp_path)
 
     def mux():
-        perf.mux.add((92, READ, 32))
-        perf.add(READ, 0, 1000)
+        perf.mux.add((92, READ, 32, -1))
+        perf.add(1000, config=READ, cpu=0)
     vals, fail = two_reads(ch, fields, env, "imc", StepClock(), mux)
     assert vals["socket:1|dram_read"] is None and vals["socket:1|dram_write"] is None
     assert vals["socket:0|dram_read"] == pytest.approx(1000 * 2 * 64 / 1e9)
@@ -155,7 +125,7 @@ def test_collect_writes_memory_columns_and_the_page_draws_them(host, tmp_path):
     perf = FakePerf()
     env = HostEnv(root=h.root, ethtool=env0._ethtool, runner=env0._runner, perf=perf)
     ft = FakeTime()
-    ft.on_sleep = lambda mono: perf.add(READ, 32, 1_000_000)
+    ft.on_sleep = lambda mono: perf.add(1_000_000, config=READ, cpu=32)
     c, status = run(env, tmp_path / "r", ft, duration_s=3, channels=["memory", "kernel"])
     rows = list(csv.DictReader(open(tmp_path / "r" / "series.csv")))
     col = "memory__socket_1__dram_read_GBps"

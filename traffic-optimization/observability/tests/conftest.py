@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from observability import lib_spine, pcie_pathmon
+from observability import hostenv, lib_spine, pcie_pathmon
 
 
 class FakeSysfs:
@@ -141,3 +141,12 @@ def perf_lines(*rows):
 @pytest.fixture
 def perf_out():
     return perf_lines
+
+
+@pytest.fixture(autouse=True)
+def forbid_real_host():
+    """새 구조의 모듈은 HostEnv 를 거쳐 호스트에 닿는다. 테스트 중에는 실제 /sys·/proc 와
+    실제 명령 실행을 막아, 가짜 트리를 빠뜨린 테스트가 개발 서버에서만 통과하지 않게 한다."""
+    hostenv.forbid_real_host(True)
+    yield
+    hostenv.forbid_real_host(False)

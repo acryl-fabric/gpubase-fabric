@@ -1,0 +1,112 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""가짜 호스트: <root>/sys 아래에 PCI 트리, NUMA, RDMA 를 실제 sysfs 와 같은 모양으로 만든다.
+
+HostEnv(root=<root>) 로 읽는다. 장치 경로는 /sys/devices/pci<도메인>:<버스>/<브리지>/.../<기능>,
+/sys/bus/pci/devices/<bdf> 는 그 경로로 가는 심볼릭 링크다.
+"""
+import pathlib
+
+GEN = {1: "2.5 GT/s PCIe", 2: "5.0 GT/s PCIe", 3: "8.0 GT/s PCIe", 4: "16.0 GT/s PCIe", 5: "32.0 GT/s PCIe"}
+
+
+class FakeHost:
+    def __init__(self, root):
+        self.root = pathlib.Path(root)
+        self.sys = self.root / "sys"
+        self.pci = self.sys / "bus" / "pci" / "devices"
+        self.pci.mkdir(parents=True, exist_ok=True)
+        self.paths = {}          # hb id 또는 bdf → 실제 디렉터리
+
+    @staticmethod
+    def _write(d, **attrs):
+        for k, v in attrs.items():
+            if v is not None:
+                (d / k).write_text(f"{v}\n")
+
+    def numa(self, node, cpus, socket, mem_kb=64 * 1024 * 1024):
+        d = self.sys / "devices" / "system" / "node" / f"node{node}"
+        d.mkdir(parents=True, exist_ok=True)
+        self._write(d, cpulist=cpus)
+        (d / "meminfo").write_text(f"Node {node} MemTotal:       {mem_kb} kB\nNode {node} MemFree: 1 kB\n")
+        first = int(cpus.split(",")[0].split("-")[0])
+        t = self.sys / "devices" / "system" / "cpu" / f"cpu{first}" / "topology"
+        t.mkdir(parents=True, exist_ok=True)
+        self._write(t, physical_package_id=socket)
+        return self
+
+    def host_bridge(self, domain=0, bus=0x30, under=None):
+        name = f"pci{domain:04x}:{bus:02x}"
+        base = self.paths[under] if under else self.sys / "devices"
+        d = base / name
+        d.mkdir(parents=True, exist_ok=True)
+        hid = f"hb:{domain:04x}:{bus:02x}"
+        self.paths[hid] = d
+        return hid
+
+    def func(self, bdf, parent, cls, vendor=0x10DE, device=0x20F1, numa=-1, gen=None, width=None,
+             cur_gen=None, cur_width=None, driver=None, net=(), rdma=(), nvme=None, physfn=None, link_layer="Ethernet"):
+        d = self.paths[parent] / bdf
+        d.mkdir(parents=True, exist_ok=True)
+        self._write(d, **{"class": f"0x{cls:06x}", "vendor": f"0x{vendor:04x}", "device": f"0x{device:04x}",
+                          "numa_node": numa,
+                          "max_link_speed": GEN.get(gen), "max_link_width": width,
+                          "current_link_speed": GEN.get(cur_gen or gen), "current_link_width": cur_width or width})
+        (self.pci / bdf).symlink_to(d)
+        self.paths[bdf] = d
+        if driver:
+            drv = self.sys / "bus" / "pci" / "drivers" / driver
+            drv.mkdir(parents=True, exist_ok=True)
+            (d / "driver").symlink_to(drv)
+        for n in net:
+            (d / "net" / n).mkdir(parents=True, exist_ok=True)
+        for r in rdma:
+            (d / "infiniband" / r).mkdir(parents=True, exist_ok=True)
+            port = self.sys / "class" / "infiniband" / r / "ports" / "1"
+            port.mkdir(parents=True, exist_ok=True)
+            self._write(port, link_layer=link_layer, state="4: ACTIVE")
+        if nvme:
+            (d / "nvme" / nvme / f"{nvme}n1").mkdir(parents=True, exist_ok=True)
+        if physfn:
+            (d / "physfn").symlink_to(self.paths[physfn])
+        return bdf
+
+    # 자주 쓰는 모양 ------------------------------------------------------------------------
+    def bridge(self, bdf, parent, gen=4, width=16, numa=-1):
+        return self.func(bdf, parent, 0x060400, vendor=0x8086, device=0x347A, numa=numa, gen=gen, width=width)
+
+    def gpu(self, bdf, parent, numa=0, gen=4, width=16, **kw):
+        return self.func(bdf, parent, 0x030200, numa=numa, gen=gen, width=width, driver="nvidia", **kw)
+
+    def nic(self, bdf, parent, numa=0, gen=4, width=16, net=(), rdma=(), **kw):
+        return self.func(bdf, parent, 0x020000, vendor=0x15B3, device=0x101B, numa=numa, gen=gen, width=width,
+                         driver="mlx5_core", net=net, rdma=rdma, **kw)
+
+    def nvme(self, bdf, parent, numa=1, gen=3, width=4, ctrl="nvme0", **kw):
+        return self.func(bdf, parent, 0x010802, vendor=0x144D, device=0xA808, numa=numa, gen=gen, width=width,
+                         driver="nvme", nvme=ctrl, **kw)
+
+
+def dev_node(root):
+    """개발 노드를 줄인 모양: 소켓 2, GPU 2, ConnectX-6 두 기능, NVMe, 칩셋 아래 BMC 화면 장치."""
+    h = FakeHost(root).numa(0, "0-31,64-95", 0).numa(1, "32-63,96-127", 1)
+    for bus in (0x16, 0x30, 0x4A):
+        hb = h.host_bridge(0, bus)
+        h.bridge(f"0000:{bus:02x}:02.0", hb, numa=0)
+    h.nic("0000:17:00.0", "0000:16:02.0", net=("ens9f0np0",), rdma=("mlx5_0",))
+    h.nic("0000:17:00.1", "0000:16:02.0", net=("ens9f1np1",), rdma=("mlx5_1",))
+    h.gpu("0000:31:00.0", "0000:30:02.0")
+    h.gpu("0000:4b:00.0", "0000:4a:02.0")
+    hb = h.host_bridge(0, 0x97)
+    h.bridge("0000:97:04.0", hb, gen=4, width=4, numa=1)
+    h.nvme("0000:98:00.0", "0000:97:04.0")
+    chip = h.host_bridge(0, 0x00)
+    h.bridge("0000:00:1c.3", chip, gen=2, width=1, numa=0)
+    h.func("0000:02:00.0", "0000:00:1c.3", 0x060400, vendor=0x1A03, device=0x1150, numa=0, gen=2, width=1)
+    h.func("0000:03:00.0", "0000:02:00.0", 0x030000, vendor=0x1A03, device=0x2000, numa=0)   # 링크 속성 없음
+    return h

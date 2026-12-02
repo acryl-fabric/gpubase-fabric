@@ -1,0 +1,349 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""노드 내부 PCIe 토폴로지. sysfs PCI 트리만 읽는다(CPU 제조사와 무관).
+
+장치마다 /sys/bus/pci/devices/<bdf> 의 실제 경로(예: /sys/devices/pci0000:30/0000:30:02.0/0000:31:00.0)를
+따라가 호스트 브리지 → 브리지 → 장치의 트리를 만든다. 경로의 모든 구성요소를 읽으므로 PCIe 스위치나
+PCI 브리지 뒤의 장치도 빠지지 않는다. VMD 처럼 PCI 기능 아래 다시 나타나는 루트 버스(pci10000:00)는
+그 기능을 부모로 하는 호스트 브리지로 둔다.
+
+포트 역할(root_port / switch_up / switch_down / pci_bridge)은 설정 공간(root 필요)이 아니라 트리 모양으로
+추론한다. 링크 용량은 양 끝(위쪽 포트와 장치)의 최대 속도·폭 중 작은 값으로 계산하고, 한쪽이라도
+모르면 null 이다.
+"""
+import re
+
+from .hostenv import HostEnv
+
+SCHEMA = "gpubase-fabric.topology/v1alpha1"
+PCI_DEVICES = "/sys/bus/pci/devices"
+SYS_NODE = "/sys/devices/system/node"
+SYS_CPU = "/sys/devices/system/cpu"
+SYS_IB = "/sys/class/infiniband"
+
+_BDF = re.compile(r"^([0-9a-fA-F]{4,8}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$")
+_HB = re.compile(r"^pci([0-9a-fA-F]{4,8}):([0-9a-fA-F]{2})$")
+_GTS = re.compile(r"([\d.]+)\s*GT/s")
+GPU_VENDORS = {0x10DE, 0x1002}     # VGA 클래스로 보이는 NVIDIA·AMD GPU
+
+
+# --------------------------------------------------------------------------- 이름과 단위
+
+def parse_bdf(text):
+    """'0000:31:00.0' → (도메인, 버스, 장치, 기능). 형식이 아니면 None."""
+    m = _BDF.match(text or "")
+    if not m:
+        return None
+    return int(m.group(1), 16), int(m.group(2), 16), int(m.group(3), 16), int(m.group(4))
+
+
+def bdf_str(domain, bus, dev, fn):
+    """정규 BDF: 도메인은 최소 4자리 16진 소문자, 상위 자릿수는 보존한다."""
+    return f"{domain:04x}:{bus:02x}:{dev:02x}.{fn}"
+
+
+def normalize_bdf(text):
+    p = parse_bdf(text)
+    return bdf_str(*p) if p else None
+
+
+def bdf_key(bdf):
+    return parse_bdf(bdf) or (1 << 32, 0, 0, 0)
+
+
+def link_id(bdf):
+    """다기능 장치는 링크 하나를 같이 쓴다: 기능 번호를 뺀 BDF."""
+    return "link:" + bdf.rsplit(".", 1)[0]
+
+
+def hb_id(domain, bus):
+    return f"hb:{domain:04x}:{bus:02x}"
+
+
+def parse_gts(text):
+    m = _GTS.search(text or "")
+    return float(m.group(1)) if m else None
+
+
+def lane_GBps(gts):
+    """레인 하나의 데이터 속도(GB/s). Gen1·2 는 8b/10b, Gen3~5 는 128b/130b. 32 GT/s 초과는 모른다."""
+    if gts is None or gts <= 0 or gts > 32:
+        return None
+    enc = 8 / 10 if gts <= 5.0 else 128 / 130
+    return gts * enc / 8
+
+
+def pcie_gen(gts):
+    return {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5}.get(gts)
+
+
+def link_capacity(up_speed, up_width, dev_speed, dev_width):
+    """양 끝의 최대 속도·폭 각각의 최솟값으로 용량(GB/s). 한쪽이라도 모르면 None."""
+    if None in (up_speed, up_width, dev_speed, dev_width):
+        return None, None, None
+    speed, width = min(up_speed, dev_speed), min(up_width, dev_width)
+    lane = lane_GBps(speed)
+    return speed, width, (round(lane * width, 3) if lane else None)
+
+
+def device_kind(cls, vendor):
+    """PCI 클래스 → 관심 장치 종류. 관심 밖이면 None."""
+    if cls is None:
+        return None
+    base, sub = cls >> 16, (cls >> 8) & 0xFF
+    if base == 0x03:
+        if sub == 0x02 or vendor in GPU_VENDORS:
+            return "gpu"
+        return "display"
+    if base == 0x02:
+        return "nic"            # Ethernet(0x00), InfiniBand(0x07) 등
+    if base == 0x01 and sub == 0x08:
+        return "nvme"
+    if base == 0x12:
+        return "accel"
+    return None
+
+
+def is_bridge(cls):
+    return cls is not None and (cls >> 8) in (0x0604, 0x0609)
+
+
+# --------------------------------------------------------------------------- 읽기
+
+def _parse_path(real):
+    """실제 경로 → [('hb', 도메인, 버스) | ('fn', bdf)] (경로 순서). PCI 와 무관한 앞부분은 건너뛴다."""
+    out = []
+    for comp in real.split("/"):
+        m = _HB.match(comp)
+        if m:
+            out.append(("hb", int(m.group(1), 16), int(m.group(2), 16)))
+            continue
+        b = normalize_bdf(comp)
+        if b and out:
+            out.append(("fn", b))
+    return out
+
+
+def _cpulist_first(text):
+    if not text:
+        return None
+    first = text.split(",")[0].split("-")[0].strip()
+    return int(first) if first.isdigit() else None
+
+
+def read_numa(env):
+    nodes = []
+    for name in env.listdir(SYS_NODE) or []:
+        m = re.match(r"^node(\d+)$", name)
+        if not m:
+            continue
+        n = int(m.group(1))
+        cpus = env.read(f"{SYS_NODE}/{name}/cpulist")
+        first = _cpulist_first(cpus)
+        pkg = env.read_int(f"{SYS_CPU}/cpu{first}/topology/physical_package_id") if first is not None else None
+        mem = env.read(f"{SYS_NODE}/{name}/meminfo") or ""
+        mm = re.search(r"MemTotal:\s+(\d+)\s*kB", mem)
+        nodes.append({"id": f"numa:{n}", "node": n, "cpus": cpus or None,
+                      "socket": f"socket:{pkg}" if pkg is not None and pkg >= 0 else None,
+                      "mem_bytes": int(mm.group(1)) * 1024 if mm else None})
+    nodes.sort(key=lambda x: x["node"])
+    return nodes
+
+
+def _attr_int(env, base, name, b=0):
+    return env.read_int(f"{base}/{name}", base=b)
+
+
+def _func_attrs(env, bdf):
+    base = f"{PCI_DEVICES}/{bdf}"
+    cls = _attr_int(env, base, "class", 16)
+    numa = env.read_int(f"{base}/numa_node")
+    drv = env.realpath(f"{base}/driver") if env.exists(f"{base}/driver") else None
+    physfn = env.realpath(f"{base}/physfn") if env.exists(f"{base}/physfn") else None
+    return {
+        "class": cls,
+        "vendor": _attr_int(env, base, "vendor", 16),
+        "device": _attr_int(env, base, "device", 16),
+        "numa": numa if numa is not None and numa >= 0 else None,
+        "driver": drv.rsplit("/", 1)[-1] if drv else None,
+        "physfn": normalize_bdf(physfn.rsplit("/", 1)[-1]) if physfn else None,
+        "max_speed": parse_gts(env.read(f"{base}/max_link_speed")),
+        "max_width": env.read_int(f"{base}/max_link_width"),
+        "cur_speed": parse_gts(env.read(f"{base}/current_link_speed")),
+        "cur_width": env.read_int(f"{base}/current_link_width"),
+    }
+
+
+def _refs(env, bdf):
+    base = f"{PCI_DEVICES}/{bdf}"
+    netdevs = env.listdir(f"{base}/net") or []
+    rdma_ports = []
+    for dev in env.listdir(f"{base}/infiniband") or []:
+        for port in env.listdir(f"{SYS_IB}/{dev}/ports") or []:
+            rdma_ports.append({"id": f"rdma:{dev}/{port}", "device": dev, "port": int(port) if port.isdigit() else port,
+                               "link_layer": env.read(f"{SYS_IB}/{dev}/ports/{port}/link_layer"),
+                               "function": bdf})
+    block = []
+    for ctrl in env.listdir(f"{base}/nvme") or []:
+        for ns in env.listdir(f"{base}/nvme/{ctrl}") or []:
+            if re.match(rf"^{re.escape(ctrl)}n\d+$", ns) or re.match(r"^nvme\d+c\d+n\d+$", ns):
+                block.append(ns)
+    return netdevs, rdma_ports, block
+
+
+# --------------------------------------------------------------------------- 만들기
+
+def build(env=None, include_all=False, node=None):
+    """sysfs 를 읽어 토폴로지 dict 를 만든다(JSON 으로 그대로 쓸 수 있다)."""
+    env = env or HostEnv()
+    names = env.listdir(PCI_DEVICES)
+    status = "ok" if names is not None else "missing"
+    funcs, hbs, parent = {}, {}, {}
+    for name in names or []:
+        bdf = normalize_bdf(name)
+        if not bdf:
+            continue
+        chain = _parse_path(env.realpath(f"{PCI_DEVICES}/{name}"))
+        prev = None
+        for item in chain:
+            if item[0] == "hb":
+                hid = hb_id(item[1], item[2])
+                hbs.setdefault(hid, {"id": hid, "domain": item[1], "bus": item[2], "parent": prev})
+                prev = hid
+            else:
+                parent.setdefault(item[1], prev)
+                prev = item[1]
+        if bdf not in parent:     # 경로를 못 읽은 기능
+            parent[bdf] = None
+        funcs[bdf] = _func_attrs(env, bdf)
+    # 경로에만 나오고 목록에는 없는 기능(드물다)도 속성을 읽는다
+    for bdf in list(parent):
+        if bdf not in funcs:
+            funcs[bdf] = _func_attrs(env, bdf)
+
+    children = {}
+    for bdf, p in parent.items():
+        children.setdefault(p, []).append(bdf)
+
+    def kind_of(bdf):
+        a = funcs[bdf]
+        return "bridge" if is_bridge(a["class"]) else device_kind(a["class"], a["vendor"])
+
+    # 관심 장치와 그 조상만 남긴다(--all 이면 전부)
+    keep = set()
+    for bdf in funcs:
+        k = kind_of(bdf)
+        if include_all or (k not in (None, "bridge")):
+            x = bdf
+            while x is not None and x not in keep:
+                keep.add(x)
+                x = parent.get(x) if not x.startswith("hb:") else hbs[x]["parent"]
+
+    bridges, devices, links = [], [], []
+    for bdf in sorted((b for b in keep if not b.startswith("hb:")), key=bdf_key):
+        a, p = funcs[bdf], parent.get(bdf)
+        if kind_of(bdf) == "bridge":
+            bridges.append({"id": bdf, "role": _role(bdf, parent, children, kind_of), "parent": p,
+                            "numa": _numa_id(a["numa"]), "max_speed_gts": a["max_speed"],
+                            "max_width": a["max_width"]})
+        else:
+            netdevs, rdma, block = _refs(env, bdf)
+            devices.append({"id": bdf, "kind": kind_of(bdf) or "other", "class": f"0x{a['class']:06x}" if a["class"] is not None else None,
+                            "vendor": _hex4(a["vendor"]), "device": _hex4(a["device"]),
+                            "numa": _numa_id(a["numa"]), "parent": p, "driver": a["driver"],
+                            "physfn": a["physfn"], "link": None,
+                            "netdevs": [f"netdev:{n}" for n in netdevs], "rdma_ports": [r["id"] for r in rdma],
+                            "rdma": bool(rdma), "block_devices": block, "_rdma": rdma})
+    # 링크: 위쪽이 PCI 브리지(루트 포트, 스위치 하향 포트, PCI 브리지)인 기능마다. 스위치 상향 포트와
+    # 하향 포트 사이는 스위치 안쪽이라 링크로 두지 않는다. VF 는 PF 의 링크를 쓴다.
+    roles = {b["id"]: b["role"] for b in bridges}
+    by_link = {}
+    for item in bridges + devices:
+        bdf, p = item["id"], item["parent"]
+        if item.get("physfn"):
+            continue
+        if p is None or p.startswith("hb:") or roles.get(p) == "switch_up":
+            continue
+        lid = link_id(bdf)
+        by_link.setdefault(lid, {"id": lid, "upstream": p, "functions": []})["functions"].append(bdf)
+    for lid, l in sorted(by_link.items(), key=lambda kv: bdf_key(kv[0][5:] + ".0")):
+        first = funcs[l["functions"][0]]
+        up = funcs.get(l["upstream"], {})
+        speed, width, cap = link_capacity(up.get("max_speed"), up.get("max_width"), first["max_speed"], first["max_width"])
+        l.update({"gen": pcie_gen(speed), "speed_gts": speed, "width": width, "cap_GBps": cap,
+                  "ends": {"upstream": {"max_speed_gts": up.get("max_speed"), "max_width": up.get("max_width")},
+                           "device": {"max_speed_gts": first["max_speed"], "max_width": first["max_width"]}},
+                  "current": {"speed_gts": first["cur_speed"], "width": first["cur_width"]}})
+        links.append(l)
+    link_of = {f: l["id"] for l in links for f in l["functions"]}
+    for d in devices:
+        d["link"] = link_of.get(d["physfn"] or d["id"])
+    for b in bridges:
+        b["link"] = link_of.get(b["id"])
+
+    netdevs = [{"id": n, "function": d["id"]} for d in devices for n in d["netdevs"]]
+    rdma_ports = [r for d in devices for r in d.pop("_rdma")]
+    host_bridges = [dict(h) for h in sorted(hbs.values(), key=lambda h: (h["domain"], h["bus"]))
+                    if h["id"] in keep or include_all]
+    for h in host_bridges:
+        # 호스트 브리지의 NUMA = 그 아래 기능들의 NUMA(하나로 정해질 때만)
+        under = {funcs[b]["numa"] for b, p in parent.items() if p == h["id"] and funcs[b]["numa"] is not None}
+        h["numa"] = _numa_id(under.pop()) if len(under) == 1 else None
+    numa = read_numa(env)
+    sockets = sorted({n["socket"] for n in numa if n["socket"]}, key=lambda s: int(s.split(":")[1]))
+    return {
+        "schema": SCHEMA,
+        "node": node,
+        "sources": {"sysfs": status},
+        "sockets": [{"id": s, "numa": [n["id"] for n in numa if n["socket"] == s]} for s in sockets],
+        "numa": numa,
+        "host_bridges": host_bridges,
+        "bridges": bridges,
+        "devices": devices,
+        "links": links,
+        "netdevs": netdevs,
+        "rdma_ports": rdma_ports,
+    }
+
+
+def _role(bdf, parent, children, kind_of):
+    """브리지 역할을 트리 모양으로 추론한다(설정 공간의 포트 종류는 root 권한이 있어야 읽힌다)."""
+    p = parent.get(bdf)
+    if p is None or p.startswith("hb:"):
+        return "root_port"
+    if kind_of(p) != "bridge":
+        return "unknown"
+    prole = _role(p, parent, children, kind_of)
+    if prole == "switch_up":
+        return "switch_down"
+    kids = children.get(bdf, [])
+    kid_bridges = [k for k in kids if kind_of(k) == "bridge"]
+    if kids and len(kid_bridges) == len(kids):
+        return "switch_up"      # 하향 포트(루트 포트·스위치 하향 포트) 아래에서 브리지만 거느린다
+    if kids and not kid_bridges:
+        return "pci_bridge"
+    return "unknown"
+
+
+def _numa_id(n):
+    return f"numa:{n}" if n is not None else None
+
+
+def _hex4(v):
+    return f"0x{v:04x}" if v is not None else None
+
+
+def path_to_host(topo, item_id):
+    """장치·브리지에서 호스트 브리지까지 지나는 id 목록(자신 포함, 위로)."""
+    parents = {x["id"]: x["parent"] for x in topo["bridges"] + topo["devices"]}
+    parents.update({h["id"]: h["parent"] for h in topo["host_bridges"]})
+    out, x = [], item_id
+    while x is not None and x not in out:
+        out.append(x)
+        x = parents.get(x)
+    return out

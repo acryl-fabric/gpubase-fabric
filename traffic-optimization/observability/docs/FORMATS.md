@@ -1,0 +1,118 @@
+# 출력 형식 (v1alpha1)
+
+`collect`·`summarize`·`topo`·`merge`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
+
+예제 실행 폴더 세 벌이 [tests/examples/](../tests/examples/)에 있다(합성 데이터): `normal`(정상), `partial`(한 대상이 도중에 사라짐), `idle`(아무 일도 없는 노드). 표준 `csv`·`json` 모듈만으로 읽힌다.
+
+## 공통 규칙
+
+- **시각**: UTC epoch 밀리초(정수). 사람용으로 ISO 8601(`2026-12-02T01:19:14.123Z`)을 곁들인다.
+- **빈 값**: CSV는 빈 칸, JSON은 `null`. "읽지 못했다 / 이 창에 값이 없다"는 뜻이다. **0은 "셌는데 0"**이다. 둘을 섞지 않는다.
+- **못 쓰는 채널·대상**: 열이 없고 `run.json`의 `availability`에 상태와 이유가 남는다.
+- **격자**: 행은 간격의 배수인 UTC 격자점(`tick_ms`)마다 하나다. 노드가 달라도 같은 간격이면 같은 격자점을 쓴다(노드 사이 시계 동기는 보장하지 않는다).
+- **창**: 값은 그 값을 만든 두 번의 읽기 사이(창) 동안의 것이다. 읽기 묶음마다 주기가 달라서 창을 묶음별 열(`win.<묶음>.start_ms`, `.end_ms`)로 남긴다.
+
+## 실행 폴더
+
+| 파일 | 내용 |
+|---|---|
+| `topology.json` | 시작 때의 PCIe 토폴로지(`gpubase-fabric.topology/v1alpha1`) |
+| `run.json` | 실행 정보와 열 사전(`gpubase-fabric.observation-run/v1alpha1`). 끝날 때 최종 상태로 다시 쓴다(원자적 교체) |
+| `series.csv` | 틱마다 한 줄 |
+| `events.jsonl` | 한 줄에 사건 하나 |
+| `marks.csv` | 작업이 남긴 구간 표시·진행량 |
+| `summary.json` | 작업 프로파일이 끝날 때, 또는 `summarize`가 쓴 구간 통계(`gpubase-fabric.observation-summary/v1alpha1`) |
+| `.lock` | 수집 중에만 있다. 남아 있으면 수집이 아직 돌거나 비정상 종료한 것이다 |
+
+### `run.json`
+
+| 키 | 뜻 |
+|---|---|
+| `schema`, `run_id`, `node`, `tool_version`, `argv` | 식별 정보. `argv`의 감싼 명령은 `--redact-cmd`면 `<redacted>` |
+| `mode`, `interval_ms` | `always` 또는 `profile`, 틱 간격 |
+| `mono0`, `wall0_ms`, `started_ms`, `ended_ms` | 시작 때 함께 잡은 단조 시계와 UTC, 시작·끝 시각 |
+| `status` | `running` → `finished` / `interrupted` / `failed` |
+| `rows`, `store` | 지금 `series.csv`에 있는 줄 수, 저장 방식(`keep_s`, `segments_only`, 만든 줄 수, 잘라 낸 횟수) |
+| `groups` | 읽기 묶음 → 채널과 실제 주기(`period_ms`) |
+| `availability` | `[{channel, target, status, reason}]`. 상태: `ok`, `unsupported`, `denied`, `disabled` 등 |
+| `columns` | 열 사전(아래). `series.csv` 머리줄과 순서까지 같다 |
+| `events_dropped` | 상한(1만 줄)을 넘어 버린 사건 수(종류별) |
+| `marks` | 표시 파일 이름, 환경 변수(`PROF_MARK`), 깨진 줄 수, 구간 모드 저장 여부 |
+| `clock.wall_minus_series_ms` | 쓸 때의 벽시계 − 행 시각. 표시(벽시계)와 행을 맞출 때 쓴다 |
+| `task` | (`-- 명령`) 명령, pid, 상태, 시작·끝 시각, 종료 코드·신호, `placement`(작업이 쓸 수 있었던 CPU·메모리 노드, 친화성 집합별 CPU 시간, cgroup 제한) |
+| `pre_s`, `post_s` | (`-- 명령`) 작업 전 기준 구간과 끝난 뒤 꼬리 구간 |
+
+### 열 사전 (`run.json`의 `columns`)
+
+열마다 `col`(이름), `role`, `type`(`int` / `float` / `str`).
+
+| `role` | 열 |
+|---|---|
+| `time` | `tick_ms`(격자점, `merge`의 키), `t_end`(ISO), `skipped_ticks`(이 줄 전에 건너뛴 격자점), `window_ok`(읽기 시작이 격자점보다 간격의 20% 넘게 늦으면 0), `read_ms`(이 줄의 읽기 시간) |
+| `window` | `win.<묶음>.start_ms`, `win.<묶음>.end_ms`: 이 줄 값의 창. 그 묶음을 이번에 읽지 않았거나 읽지 못했으면 빈 칸 |
+| `status` | `status.<묶음>`: `ok` / `partial`(일부 대상만) / `error` / `timeout` / `reset`(카운터가 줄었다) / `skip`(느린 묶음이 이번 틱에는 읽지 않음, 실패가 아니다) |
+| `fail` | `fail.<묶음>`: 실패한 대상과 이유(`대상=이유` 공백 구분) |
+| `value` | 값. 아래 필드를 함께 적는다 |
+| `quality` | 값을 해석하는 보조 열(예: GPU 창 안 샘플 수). `quality_of`가 대상 값 열의 지표 |
+
+값 열(`role=value`)의 필드:
+
+| 필드 | 뜻 |
+|---|---|
+| `channel`, `group`, `window` | 채널, 읽기 묶음, 창 열 이름의 묶음 |
+| `target` | 대상 id(토폴로지 id 형식): PCI 기능 `0000:98:00.0`, `netdev:<이름>`, `rdma:<장치>/<포트>`, `socket:<n>`, `node`, `task` |
+| `topo_ref` | 대상이 걸린 토폴로지 링크 id(있으면) |
+| `metric`, `unit` | 지표 이름과 단위(`GBps`, `per_s`, `count`, `pct`, `ratio`, `cores`, `degC`, `W`, `MHz`, `GiB`, `reqs` 등) |
+| `kind` | `rate`(창 동안의 초당 값), `increment`(창 동안 늘어난 양), `state`(창 끝의 수준값), `ratio`(창 동안의 비율 0~1), `gauge`(온도·전력처럼 창 안 평균이나 그 순간의 수준값) |
+| `scope` | 무엇을 센 바이트인지(예: `block_payload` 데이터만, `pcie_tlp_with_headers` 헤더 포함, `phy_port_frames` 물리 포트 프레임, `netdev_frames` 커널 스택을 지난 프레임) |
+| `direction` | `to_host`(장치 → 호스트), `from_host`(호스트 → 장치), `tx`, `rx` 등. GPU `pcie_to_host`는 GPU에서 나가는 방향 |
+| `dims` | 차원과 설명: 우선순위·방향·종류 같은 차원, `limit`(축의 위 끝: GPU 전력 한도, NVMe 경고 온도, 소켓 CPU 수 등), `meaning` 등 |
+| `source`, `verified` | 원천 설명, 검증 상태(`measured` 실장비로 확인, `documented` 문서 기준, `unverified`) |
+
+### `series.csv`
+
+- 머리줄 = 열 사전의 `col` 순서. 줄 하나를 한 번에 쓰므로, 읽는 쪽은 줄바꿈이 없는 마지막 조각을 버린다.
+- 첫 틱은 기준 스냅샷만 읽고 줄을 쓰지 않는다.
+- 상시 모드는 최근 `--keep`초만 남기려고 약 5분마다 파일을 새 파일로 바꿔친다(`os.replace`). 읽는 쪽은 옛 파일이나 새 파일 하나를 통째로 본다.
+- 작업 프로파일에서 작업이 구간을 표시하면, 작업 전 기준 구간과 표시한 구간(앞뒤 여유 포함)의 줄만 남는다. 그래서 줄 사이에 시간이 빌 수 있다.
+
+### `events.jsonl`
+
+한 줄에 `{"t_ms", "kind", ...}`. 종류: `fail`(묶음의 대상별 실패), `read_error`(묶음 읽기 예외), `skipped_ticks`, `task_start`, `task_exec_failed`, `task_end`(종료 코드·신호), `marks`(새 표시를 읽음), `html_error`·`html_timeout`(페이지 프로세스), 채널이 알리는 사건(예: DCGM 재시작).
+
+### `marks.csv`
+
+머리줄 `t_ms,kind,name,value,unit`. 세 칸 줄(`t_ms,kind,name`)도 받는다.
+
+| `kind` | 뜻 |
+|---|---|
+| `start`, `end` | 같은 이름끼리 구간의 시작·끝. 닫히지 않은 구간은 작업(없으면 실행) 끝에서 닫고 열린 구간으로 표시한다. 같은 이름이 다시 나오면 `이름 (2)` |
+| `mark` | 한 시점 |
+| `progress` | 그 이름의 누적 진행량(`value`, 단위 `unit`). 두 줄의 차이 / 시간이 처리 속도 |
+
+- `t_ms`는 작업이 적은 벽시계다. 이름에 쉼표·따옴표·줄바꿈을 쓰지 않는다. 작업이 여럿이면 `작업/단계`(분산 작업은 `작업.r<rank>/단계`).
+- 같은 호스트의 로컬 파일에 줄 하나를 한 번의 `write`로 덧붙인다(`O_APPEND`). 형식에 맞지 않는 줄은 버리고 `run.json`의 `marks.bad_lines`에 센다.
+
+### `summary.json`
+
+| 키 | 뜻 |
+|---|---|
+| `intervals` | 구간마다 `name`, `from_ms`, `to_ms`, `duration_s`, `columns`(열마다 통계), `utilization`(링크 사용률), `nvme`(평균 지연), `task`(작업 CPU 초·IPC) |
+| `segments`, `points` | (표시가 있으면) 작업이 표시한 구간과 점 |
+| `task` | `run.json`의 작업 정보 |
+
+열 통계: 모든 열에 `n`, `missing`, `partial_windows`(구간 경계에 걸친 창), `degraded_windows`(`window_ok=0`), `observed_fraction`(창이 구간을 덮은 비율). `rate`·`ratio`·`gauge`는 `mean`(창 길이 가중), `max`, `p50`, `p95`(구간 안에 온전히 든 창), `increment`는 `sum`, `per_s`, `state`는 `first`, `last`, `changes`.
+
+사용률 항목: `kind`(`gpu_pcie_share` GPU가 본 PCIe 몫, `util_est` 장치 바이트로 추정), `column`, `target`, `device`, `link`, `direction`, `cap_GBps`와 `basis`(`pcie` 또는 `ethernet`: 회선과 PCIe 중 작은 쪽), `mean_pct`, `p95_pct`, `max_pct`, 계산하지 못하면 `reason`. 링크 전체 사용률(`link_util_pct`)은 링크를 지나는 모든 바이트를 보지 못하므로 `null`이고 이유를 적는다.
+
+## `topology.json`
+
+`schema`, `node`, `sources`(무엇으로 만들었나), `sockets`, `numa`(CPU 목록), `host_bridges`, `bridges`(역할: 루트 포트, 스위치 상·하향 포트, PCI 브리지), `devices`(종류, 링크, NUMA, netdev·RDMA 포트·블록 장치, GPU 세부), `links`(양 끝 최대 속도·폭, `cap_GBps` = 방향당 용량, 현재 속도·폭), `netdevs`(협상 속도, `line_GBps`), `rdma_ports`(링크 계층, 그 포트의 netdev와 출처), `pairs`(장치 쌍 관계와 공유 링크).
+
+## `merge`의 출력
+
+`OUT`(CSV): `tick_ms`, `t_end`, 실행마다 `<node>/<원본 열>`. `OUT.merge.json`(`gpubase-fabric.merge/v1alpha1`): `inputs`(실행마다 폴더, `run_id`, 노드, 상태, 줄 수, 첫·끝 격자점, `window_ok=0` 줄 수, 건너뛴 틱), `columns`(출력 열 → 입력 `run_id`, 원본 열, 원본 열 사전 항목), `note`(노드 사이 시계 동기를 보장하지 않는다).
+
+## Prometheus (`collect --prometheus PORT`)
+
+최신 행의 값 열마다 게이지 `gpubase_fabric_<채널>_<지표>_<단위>`, 라벨 `target`과 차원(`priority`, `direction`, `measure`, `xon_xoff`, `op`, `domain`, `numa`). 값이 비고 그 묶음이 `skip`이 아니면 계열을 지우고, `skip`이면 둔다. `gpubase_fabric_last_observed_timestamp_seconds{channel,metric,target,dims}`는 계열마다 마지막 유효 관측 창의 끝 시각이다.

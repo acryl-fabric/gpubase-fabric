@@ -131,6 +131,8 @@ $PY -m observability collect --out runs/mon --prometheus 9105
 | `marks.csv` | 작업이 남긴 구간 표시·진행량(`t_ms,kind,name,value,unit`) |
 | `summary.json` | (작업 프로파일) 실행 전체와 구간별 통계 |
 
+열 사전, 빈 값 규칙, 묶음별 창, 각 파일의 키는 [docs/FORMATS.md](docs/FORMATS.md)(출력 형식 v1alpha1)에 있다. 합성 데이터로 만든 예제 실행 폴더 세 벌(정상, 일부 누락, 유휴)이 [tests/examples/](tests/examples/)에 있다.
+
 ## 알려진 한계 (Known limits)
 
 - 소켓 간 링크(UPI)와 Intel IIO 경로 카운터는 이 버전에서 모으지 않는다(다음 버전의 uncore 채널). PCIe 경로 바이트는 장치 쪽 값(DCGM, 블록 통계, 포트 카운터)으로 본다.

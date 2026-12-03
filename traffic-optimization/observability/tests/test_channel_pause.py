@@ -88,7 +88,7 @@ def test_both_modes_have_pause_counters_and_phy_bytes(node):
         phy = [f for f in fields if f.channel == "link"]
         assert {(f.metric, f.scope, f.direction) for f in phy if f.target == "netdev:ens9f0np0"} == \
             {("rx_phy", "phy_port_frames", "to_host"), ("tx_phy", "phy_port_frames", "from_host")}
-    assert PauseChannel().groups("always") == {"ethtool": 5000}
+    assert PauseChannel().groups("always") == {"ethtool": 1000}       # 정체 게이지가 최근 1초 값
 
 
 def test_increments_between_reads(node):

@@ -91,16 +91,17 @@ def test_always_mode_writes_a_run_folder(host, tmp_path):
     assert nv == pytest.approx([1.024] * 10, rel=1e-3)
     first = r[0]
     assert int(first["win.link.end_ms"]) - int(first["win.link.start_ms"]) == 1000
-    # 상시 모드: pause 는 5초, irq·pcie_health 는 30초마다. 나머지 줄은 skip 이고 창이 비어 있다
-    assert [x["status.ethtool"] for x in r].count("ok") == 2
+    # 상시 모드: pause(ethtool)는 매초, irq·pcie_health 는 30초마다. 읽지 않은 줄은 skip 이고 창과 값이 비어 있다
+    assert [x["status.ethtool"] for x in r].count("ok") == 10
     assert {x["status.irq"] for x in r} == {"skip"}
-    skip = next(x for x in r if x["status.ethtool"] == "skip")
-    assert skip["win.ethtool.start_ms"] == "" and skip["pause__netdev_ens9f0np0__rx_global_pause_frames_count"] == ""
+    irq = [k for k in r[0] if k.startswith("irq__") or k.startswith("kernel__") and "irq" in k]
+    assert r[0]["win.irq.start_ms"] == "" and irq and all(r[0][k] == "" for k in irq)
     doc = json.loads((out / "run.json").read_text())
     assert (doc["schema"], doc["status"], doc["rows"], doc["node"], doc["interval_ms"]) == \
         ("gpubase-fabric.observation-run/v1alpha1", "finished", 10, "n1", 1000)
     assert [c["col"] for c in doc["columns"]] == list(r[0].keys())
-    assert doc["groups"]["ethtool"]["period_ms"] == 5000 and doc["groups"]["link"]["period_ms"] == 1000
+    assert {g: doc["groups"][g]["period_ms"] for g in ("ethtool", "irq", "link")} == \
+        {"ethtool": 1000, "irq": 30000, "link": 1000}
     assert json.loads((out / "topology.json").read_text())["schema"] == "gpubase-fabric.topology/v1alpha1"
 
 

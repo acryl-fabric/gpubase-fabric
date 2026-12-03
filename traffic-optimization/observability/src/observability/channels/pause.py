@@ -10,7 +10,8 @@
 PCIe·버퍼 정체(mlx5, 드라이버 문서 기준, 시험 노드 두 곳에서 이름 확인): NIC 가 호스트(PCIe)로 내보내는 요청이
 크레딧이 없어 멈춘 비율과 수신 버퍼 압박이다. 외부 네트워크가 아니라 노드 안 PCIe 쪽이 NIC 를 막는지 가른다.
 - outbound_pci_stalled_rd·_wr: 최근 1초 동안 읽기(non-posted)·쓰기(posted) 요청이 크레딧 부족으로 멈춘 시간
-  비율(%). 누적이 아니라 NIC 가 매초 갱신하는 수준값이라 gauge 로 그 순간 값을 낸다(읽기 주기 1·5초 안의 1초).
+  비율(%). 누적이 아니라 NIC 가 매초 갱신하는 수준값이라 gauge 로 그 순간 값을 낸다(읽기 주기도 1초라 빠지는 초가
+  거의 없다).
 - outbound_pci_stalled_rd_events·_wr_events: 위 비율이 30% 를 넘은 초의 수(증가량).
 - outbound_pci_buffer_overflow: PCIe 버퍼가 넘쳐 버린 패킷(펌웨어에 따라 없다).
 - rx_buffer_passed_thres_phy: 포트 수신 버퍼가 85% 를 넘은 횟수, rx_discards_phy·tx_discards_phy: 버퍼가 없어 버린
@@ -22,8 +23,9 @@ transitions / events), xon·xoff. 표에 없는 이름은 버린다. 지속시�
 확인하기 전까지 내지 않는다. mlx5·ixgbe 행은 드라이버 문서와 두 시험 노드의 실제 이름으로 맞췄고, igc 행은
 녹화한 이름으로만 맞췄다(미검증).
 
-비용: mlx5 는 큐별 통계까지 수천 개를 모아 한 번 읽는 데 약 11 ms 가 걸린다(시험 노드 실측, 5779 개). 그래서
-상시 5초, 프로파일 1초마다 읽고, 링크가 꺼진(operstate=down) 인터페이스는 읽지 않는다.
+비용: mlx5 는 큐별 통계까지 수천 개를 모아 한 번 읽는 데 약 11 ms 가 걸린다(시험 노드 실측, 5779 개). 켜진
+인터페이스마다 코어 하나의 약 1% 다. 상시·프로파일 모두 1초마다 읽는다(정체 게이지가 최근 1초 값이라 5초마다 읽으면
+5초 중 4초를 못 본다). 링크가 꺼진(operstate=down) 인터페이스는 읽지 않는다.
 
 인터페이스마다 따로 스레드에서 읽고 틱 공통 마감(deadline_s)을 둔다. 마감을 넘긴 인터페이스는 그 틱의
 값이 비고(timeout), 그 읽기가 돌아올 때까지 건너뛴다(멈춘 ioctl 은 취소할 수 없다).
@@ -87,7 +89,7 @@ class PauseChannel(Channel):
         self._lock = threading.Lock()
 
     def groups(self, mode):
-        return {"ethtool": 5000 if mode == "always" else 1000}
+        return {"ethtool": 1000}
 
     def probe(self, env, topo, mode):
         fields, avail = [], []

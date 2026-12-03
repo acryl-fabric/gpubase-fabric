@@ -30,7 +30,8 @@
 - 보관 한도(--keep, 기본 1800초): 명령을 감싸지 않은 실행은 디스크에 최근 그만큼만 남긴다(약 5분마다 앞을
   잘라 낸다). 오래 보관하는 일은 실행 폴더가 아니라 외부 시계열 저장소가 맡는다.
 - 구간 표시: 감싼 작업이 PROF_MARK 로 start 를 처음 남기면 그때부터 표시한 구간(앞뒤 --pre·--post 여유)만
-  series.csv 에 남는다. 그 전에 쓴 줄은 지운다. 표시가 없으면 작업 전체가 남는다(store.py).
+  series.csv 에 남는다. 그 전에 쓴 줄은 작업 전 기준 구간(--pre)만 남기고 지운다. 표시가 없으면 작업 전체가
+  남는다(store.py).
 - `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
   종료 코드는 run.json 의 task 에. 수집이 먼저 끝나면(SIGTERM, Ctrl-C) 작업을 끝낸다.
 """
@@ -331,6 +332,8 @@ class Collector:
         if t.status == "pending" and tick_ms - first >= self.pre_s * 1000:
             ok = t.start()
             self.events.add(tick_ms, "task_start" if ok else "task_exec_failed", **({} if ok else {"error": t.error}))
+            if getattr(self, "store", None) is not None:
+                self.store.base_end_ms = tick_ms      # 이 틱의 줄까지가 작업 전 기준 구간
             if self.out is not None:
                 self.write_run_json()
         if end_at is None and t.status != "pending" and t.done:

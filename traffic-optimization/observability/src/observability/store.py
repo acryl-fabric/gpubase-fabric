@@ -11,9 +11,10 @@
 - 보관 한도 keep_ms(상시): 최근 keep_ms 만 남긴다. 파일의 가장 오래된 줄이 keep_ms + TRIM_SLACK_MS 보다 오래되면
   keep_ms 안의 줄만 임시 파일로 옮겨 같은 이름으로 바꿔친다(os.replace). 읽는 쪽은 옛 파일이나 새 파일 하나를
   통째로 본다. 그래서 파일은 keep_ms ~ keep_ms + 5분 사이를 오간다.
-- 구간 모드(작업이 표시 파일에 start 를 처음 남기면 켠다): 그때까지 쓴 줄을 지우고 start 앞 pre_ms 부터 다시
-  쓴다. 그 뒤로는 열린 구간이 있거나, 닫힌 구간의 끝 + post_ms 안인 줄만 쓴다. 구간 밖 줄은 쓰지 않고 최근
-  pre_ms(+ 여유)만 들고 있다가 다음 start 가 오면 그 앞 여유분부터 쓴다. 표시가 하나도 없으면 다 쓴다.
+- 구간 모드(작업이 표시 파일에 start 를 처음 남기면 켠다): 그때까지 쓴 줄 가운데 기준 구간(작업을 시작하기
+  전, base_end_ms 까지)만 남기고 나머지를 지운 뒤 start 앞 pre_ms 부터 다시 쓴다. 그 뒤로는 열린 구간이 있거나,
+  닫힌 구간의 끝 + post_ms 안인 줄만 쓴다. 구간 밖 줄은 쓰지 않고 최근 pre_ms(+ 여유)만 들고 있다가 다음 start 가
+  오면 그 앞 여유분부터 쓴다. 표시가 하나도 없으면 다 쓴다.
 """
 import os
 import shutil
@@ -36,6 +37,7 @@ class RowStore:
         self.segments_only = False
         self.open = {}              # 열린 구간 이름 → start_ms
         self.until = None           # 닫힌 구간의 끝 + post_ms 중 가장 늦은 것
+        self.base_end_ms = None     # 기준 구간의 마지막 줄(작업 시작 직전 틱). 구간 모드로 바뀌어도 남긴다
         self.last_written = None
         self.total = 0              # 만든 줄 수
         self.rows = 0               # 지금 파일에 있는 줄 수
@@ -74,10 +76,7 @@ class RowStore:
             if kind == "start" and name not in self.open:
                 if not self.segments_only:
                     self.segments_only = True
-                    self.f.truncate(len(self.header))
-                    self.f.seek(len(self.header))
-                    self.index.clear()
-                    self.rows, self.last_written = 0, None
+                    self._drop_after(self.base_end_ms)
                 self.open[name] = t
                 for tick, b in list(self.recent):       # start 앞 여유분과, 표시를 읽기까지 늦은 만큼
                     if tick > t - self.pre_ms:
@@ -85,6 +84,16 @@ class RowStore:
             elif kind == "end" and name in self.open:
                 self.open.pop(name)
                 self.until = max(self.until or 0, t + self.post_ms)
+
+    def _drop_after(self, keep_until_ms):
+        """keep_until_ms 이하 틱의 줄만 남기고 그 뒤를 지운다(None 이면 다 지운다)."""
+        kept = deque(x for x in self.index if keep_until_ms is not None and x[0] <= keep_until_ms)
+        cut = self.index[len(kept)][1] if len(kept) < len(self.index) else self.f.tell()
+        self.f.truncate(cut)
+        self.f.seek(cut)
+        self.index = kept
+        self.rows = len(kept)
+        self.last_written = kept[-1][0] if kept else None
 
     # ------------------------------------------------------------------ 보관 한도
     def _trim(self, cutoff_ms):

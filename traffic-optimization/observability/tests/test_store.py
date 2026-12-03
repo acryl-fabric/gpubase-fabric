@@ -50,6 +50,31 @@ def test_only_marked_segments_with_their_margins_are_kept(tmp_path):
     assert s.segments_only and s.total == 65 and s.rows == len(kept)
 
 
+def test_the_baseline_before_the_job_survives_the_first_start(tmp_path):
+    s = st.RowStore(str(tmp_path / "s.csv"), H, 100, pre_ms=200, post_ms=200)
+    feed(s, 100, 500)
+    s.base_end_ms = 500                                  # 작업을 이 틱 뒤에 시작했다: 여기까지가 기준 구간
+    feed(s, 600, 3000)
+    s.on_marks([(3000, "start", "a")])                   # 기준 구간은 남기고 그 뒤만 지운다
+    feed(s, 3100, 3300)
+    s.on_marks([(3300, "end", "a")])
+    feed(s, 3400, 3600)
+    s.close()
+    assert ticks(tmp_path / "s.csv") == list(range(100, 501, 100)) + list(range(2900, 3501, 100))
+    assert s.rows == 5 + 7
+
+
+def test_a_start_inside_the_baseline_margin_writes_no_row_twice(tmp_path):
+    s = st.RowStore(str(tmp_path / "s.csv"), H, 100, pre_ms=300, post_ms=0)
+    feed(s, 100, 500)
+    s.base_end_ms = 500
+    feed(s, 600, 700)
+    s.on_marks([(650, "start", "a")])                    # 앞 여유(350~)가 기준 구간과 겹친다
+    feed(s, 800, 900)
+    s.close()
+    assert ticks(tmp_path / "s.csv") == list(range(100, 901, 100))
+
+
 def test_a_start_read_late_still_writes_the_rows_after_it(tmp_path):
     s = st.RowStore(str(tmp_path / "s.csv"), H, 100, pre_ms=0, post_ms=0)
     feed(s, 100, 1000)
@@ -89,8 +114,11 @@ def test_a_marked_job_keeps_its_segment_and_gets_one_report_at_the_end(host, tmp
     assert spawned == [] and (tmp_path / "p.html").exists()        # 수집 중 페이지 없음, 끝날 때 한 장
     seg = json.load(open(out / "summary.json"))["segments"][0]
     kept = ticks(out / "series.csv")
-    assert kept[0] > seg["start_ms"] - 100 - 50 - 1 and kept[-1] < seg["end_ms"] + 100 + 50 + 51
     run = json.load(open(out / "run.json"))
+    base = [t for t in kept if t <= run["task"]["start_ms"]]         # 작업 전 기준 구간(--pre)은 남는다
+    rest = kept[len(base):]
+    assert base and base[-1] <= run["task"]["start_ms"]
+    assert rest[0] > seg["start_ms"] - 100 - 50 - 1 and rest[-1] < seg["end_ms"] + 100 + 50 + 51
     assert run["store"]["segments_only"] and run["rows"] == len(kept) < run["store"]["rows_total"]
 
 

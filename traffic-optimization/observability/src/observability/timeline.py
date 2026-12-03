@@ -37,6 +37,10 @@ def _num(v):
         return None
 
 
+NIC_HEALTH = {"pcie_stalled_rd": "읽기", "pcie_stalled_wr": "쓰기", "rx_buffer_over_85pct": "수신 버퍼 85% 넘음",
+              "rx_discards": "수신 버림", "tx_discards": "송신 버림", "pcie_buffer_overflow": "PCIe 버퍼 넘침"}
+
+
 # --------------------------------------------------------------------------- 무엇을 그릴까
 
 def _series(columns, pick):
@@ -119,6 +123,16 @@ def strips(topo, columns):
                                                  _series(columns, lambda c: c["target"] in ports and c["metric"] in ("cnp_sent", "cnp_handled"))]
             if ev:
                 charts.append(("pause·CNP (초당)", None, "/s", ev))
+            hl = _series(columns, lambda c: c["target"] in nets and c.get("channel") == "pause" and c["metric"] in NIC_HEALTH)
+            many = len({c["target"] for _, c in hl}) > 1
+            lab = lambda c, n: f"{c['target'].split(':', 1)[1]} {n}" if many else n
+            st = [(lab(c, NIC_HEALTH[c["metric"]]), col, c["metric"].endswith("wr")) for col, c in hl if c["unit"] == "pct"]
+            if st:               # NIC 가 PCIe 로 내보낸 요청이 크레딧 부족으로 멈춘 시간(최근 1초 %)
+                charts.append(("NIC PCIe 정체 (%)", 100, "%", st))
+            bf = [(lab(c, NIC_HEALTH[c["metric"]]), col, c["metric"] != "rx_buffer_over_85pct") for col, c in hl
+                  if c["metric"] in ("rx_buffer_over_85pct", "rx_discards", "tx_discards", "pcie_buffer_overflow")]
+            if bf:
+                charts.append(("NIC 버퍼 압박·버림 (초당)", None, "/s", bf))
         if charts:
             refs = " ".join([r.split(":", 1)[1] for r in (d.get("netdevs") or []) + (d.get("rdma_ports") or [])]
                             + (d.get("block_devices") or []))

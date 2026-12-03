@@ -5,7 +5,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""NIC 드라이버 통계에서 흐름 제어(pause·PFC)와 물리 포트 바이트(mlx5).
+"""NIC 드라이버 통계에서 흐름 제어(pause·PFC), 물리 포트 바이트(mlx5), NIC 의 PCIe·수신 버퍼 정체(mlx5).
+
+PCIe·버퍼 정체(mlx5, 드라이버 문서 기준, 시험 노드 두 곳에서 이름 확인): NIC 가 호스트(PCIe)로 내보내는 요청이
+크레딧이 없어 멈춘 비율과 수신 버퍼 압박이다. 외부 네트워크가 아니라 노드 안 PCIe 쪽이 NIC 를 막는지 가른다.
+- outbound_pci_stalled_rd·_wr: 최근 1초 동안 읽기(non-posted)·쓰기(posted) 요청이 크레딧 부족으로 멈춘 시간
+  비율(%). 누적이 아니라 NIC 가 매초 갱신하는 수준값이라 gauge 로 그 순간 값을 낸다(읽기 주기 1·5초 안의 1초).
+- outbound_pci_stalled_rd_events·_wr_events: 위 비율이 30% 를 넘은 초의 수(증가량).
+- outbound_pci_buffer_overflow: PCIe 버퍼가 넘쳐 버린 패킷(펌웨어에 따라 없다).
+- rx_buffer_passed_thres_phy: 포트 수신 버퍼가 85% 를 넘은 횟수, rx_discards_phy·tx_discards_phy: 버퍼가 없어 버린
+  패킷(증가량). RDMA 수신 WQE 부족(out_of_buffer)은 rnic 채널이 따로 낸다.
 
 `ethtool -S` 와 같은 값을 ioctl 로 읽는다(HostEnv.ethtool_stats). 드라이버마다 이름이 달라 표로
 정규화한다: 방향(rx/tx), 범위(전역 global / 우선순위 N / PHY 의 모든 제어 프레임 all), 종류(frames /
@@ -40,6 +49,17 @@ TABLE = [
     ("ixgbe", r"^(rx|tx)_pb_(\d)_(pxon|pxoff)$", "{0}_prio{1}_{2}_frames", "frames", "{1}", "documented"),
 ]
 PHY_BYTES = {"mlx5_core": {"rx_bytes_phy": ("rx_phy", "to_host"), "tx_bytes_phy": ("tx_phy", "from_host")}}
+# NIC 의 PCIe·수신 버퍼 정체: 이름 → (지표, 단위, 종류)
+NIC_HEALTH = {"mlx5_core": {
+    "outbound_pci_stalled_rd": ("pcie_stalled_rd", "pct", "gauge"),
+    "outbound_pci_stalled_wr": ("pcie_stalled_wr", "pct", "gauge"),
+    "outbound_pci_stalled_rd_events": ("pcie_stalled_rd_events", "count", "increment"),
+    "outbound_pci_stalled_wr_events": ("pcie_stalled_wr_events", "count", "increment"),
+    "outbound_pci_buffer_overflow": ("pcie_buffer_overflow", "count", "increment"),
+    "rx_buffer_passed_thres_phy": ("rx_buffer_over_85pct", "count", "increment"),
+    "rx_discards_phy": ("rx_discards", "count", "increment"),
+    "tx_discards_phy": ("tx_discards", "count", "increment"),
+}}
 
 
 def classify(driver, name):
@@ -93,6 +113,13 @@ class PauseChannel(Channel):
                         fields.append(Field("pause", "ethtool", nd, metric, "count", "increment", (f"eth:{ifname}:{name}",),
                                             calc="increment", dims=dims, source=f"{drv} ethtool {name}",
                                             verified=verified, topo_ref=d["link"]))
+                        keys.append(name)
+                    elif name in NIC_HEALTH.get(drv, {}):        # 같은 읽기: NIC 의 PCIe·수신 버퍼 정체
+                        metric, unit, kind = NIC_HEALTH[drv][name]
+                        gauge = kind == "gauge"
+                        fields.append(Field("pause", "ethtool", nd, metric, unit, kind, (f"eth:{ifname}:{name}",),
+                                            calc="state" if gauge else "increment", scope="nic_pcie_rx_buffer",
+                                            source=f"{drv} ethtool {name}", verified="documented", topo_ref=d["link"]))
                         keys.append(name)
                     elif name in PHY_BYTES.get(drv, {}):          # 같은 읽기라 상시에도 비용이 없다
                         metric, direction = PHY_BYTES[drv][name]

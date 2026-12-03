@@ -21,7 +21,11 @@ from fakehost import dev_node
 MLX5 = {"rx_bytes": 0, "rx_bytes_phy": 0, "tx_bytes_phy": 0, "rx_pause_ctrl_phy": 0, "tx_pause_ctrl_phy": 0,
         "rx_global_pause": 0, "rx_global_pause_duration": 0, "tx_global_pause": 0, "tx_global_pause_duration": 0,
         "rx_global_pause_transition": 0, "tx_pause_storm_warning_events": 0, "tx_pause_storm_error_events": 0,
-        "rx_64_bytes_phy": 0}
+        "rx_64_bytes_phy": 0,
+        # PCIe·수신 버퍼 정체(두 시험 노드에서 이름 확인, 12/3)
+        "outbound_pci_stalled_rd": 0, "outbound_pci_stalled_wr": 0, "outbound_pci_stalled_rd_events": 0,
+        "outbound_pci_stalled_wr_events": 0, "rx_buffer_passed_thres_phy": 0, "rx_discards_phy": 0, "tx_discards_phy": 0,
+        "rx_out_of_buffer": 0, "rx_pci_signal_integrity": 0}
 
 
 @pytest.mark.parametrize("driver,name,expected", [
@@ -74,7 +78,8 @@ def test_both_modes_have_pause_counters_and_phy_bytes(node):
     env = env_of(h, stats)
     topo = tp.build(env)
     always, avail = PauseChannel().probe(env, topo, "always")
-    metrics = {f.metric for f in always if f.target == "netdev:ens9f0np0" and f.channel == "pause"}
+    metrics = {f.metric for f in always if f.target == "netdev:ens9f0np0" and f.channel == "pause"
+               and f.scope != "nic_pcie_rx_buffer"}
     assert metrics == {"rx_pause_frames_all", "tx_pause_frames_all", "rx_global_pause_frames", "tx_global_pause_frames",
                        "rx_global_pause_transitions", "tx_pause_storm_warning_events", "tx_pause_storm_error_events"}
     assert {a.status for a in avail} == {"ok"}
@@ -150,3 +155,23 @@ def test_profile_reads_every_second_and_down_links_are_skipped(node):
     assert ch.groups("profile") == {"ethtool": 1000}
     assert {f.target for f in fields} == {"netdev:ens9f0np0"} and [n for n, _, _ in ch.nets] == ["ens9f0np0"]
     assert ("netdev:ens9f1np1", "disabled") in {(a.target, a.status) for a in avail}
+
+
+def test_nic_pcie_stalls_are_levels_and_buffer_events_are_increments(node):
+    h, stats = node
+    env = env_of(h, stats)
+    ch = PauseChannel()
+    fields, _ = ch.probe(env, tp.build(env), "always")
+    f = {x.metric: x for x in fields if x.target == "netdev:ens9f0np0"}
+    assert (f["pcie_stalled_wr"].unit, f["pcie_stalled_wr"].kind, f["pcie_stalled_wr"].calc) == ("pct", "gauge", "state")
+    assert (f["rx_buffer_over_85pct"].kind, f["rx_discards"].calc) == ("increment", "increment")
+    assert "rx_out_of_buffer" not in {x.metric for x in fields}          # RDMA 수신 WQE 부족은 rnic 채널
+
+    def stall():         # NIC 가 최근 1초의 37% 동안 PCIe 쓰기에서 막혔고, 버퍼 85% 를 3번 넘고 5개를 버렸다
+        stats["ens9f0np0"].update(outbound_pci_stalled_wr=37, outbound_pci_stalled_wr_events=1,
+                                  rx_buffer_passed_thres_phy=3, rx_discards_phy=5)
+    v, fail = two_reads(ch, fields, env, "ethtool", StepClock(), stall, seconds=5.0)
+    assert v["netdev:ens9f0np0|pcie_stalled_wr"] == 37 and v["netdev:ens9f0np0|pcie_stalled_rd"] == 0
+    assert v["netdev:ens9f0np0|pcie_stalled_wr_events"] == 1 and v["netdev:ens9f0np0|rx_buffer_over_85pct"] == 3
+    assert v["netdev:ens9f0np0|rx_discards"] == 5 and not fail
+

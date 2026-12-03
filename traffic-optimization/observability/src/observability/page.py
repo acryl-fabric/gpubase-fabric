@@ -100,7 +100,8 @@ NAMES = {"cpu_cores": "CPU 사용", "instructions": "명령어", "cycles": "사�
          "read_iops": "읽기 요청", "write_iops": "쓰기 요청", "read_qdepth": "읽기 큐 깊이", "write_qdepth": "쓰기 큐 깊이",
          "read_await_ms": "읽기 평균 지연", "write_await_ms": "쓰기 평균 지연",
          "cpu_busy": "CPU 사용(노드 전체)", "cpu_user": "CPU 사용자", "cpu_system": "CPU 커널", "cpu_irq": "CPU 인터럽트",
-         "cpu_softirq": "CPU softirq", "cpu_iowait": "CPU I/O 대기"}
+         "cpu_softirq": "CPU softirq", "cpu_iowait": "CPU I/O 대기",
+         "pcie_stalled_rd": "NIC PCIe 읽기 정체", "pcie_stalled_wr": "NIC PCIe 쓰기 정체"}
 ORDER = ["task", "gpu", "link", "rnic", "memory", "mbm", "kernel"]          # 표의 줄 순서
 SHOWN = set(ORDER) - {"kernel"}
 
@@ -153,8 +154,9 @@ def interval_table(iv, run):
     for col, st in sorted(iv["columns"].items(), key=lambda kv: order(kv[0])):
         c = cols.get(col) or {}
         metric = c.get("metric", "")
-        keep = c.get("channel") in SHOWN or (c.get("channel") == "kernel" and (metric in ("psi_cpu_some", "psi_io_some",
-                                                                                       "psi_memory_some") or c.get("group") == "cpu"))
+        keep = (c.get("channel") in SHOWN or (c.get("channel") == "kernel" and (metric in ("psi_cpu_some", "psi_io_some",
+                                                                                        "psi_memory_some") or c.get("group") == "cpu"))
+                or (c.get("channel") == "pause" and metric in ("pcie_stalled_rd", "pcie_stalled_wr")))
         if not keep or st.get("mean") is None or metric.endswith("_n") or not (st.get("max") or 0) > 0:
             continue
         if c.get("unit") == "GBps" and st["mean"] < 0.001 and (st.get("max") or 0) < 0.01:

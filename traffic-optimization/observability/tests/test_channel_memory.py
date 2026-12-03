@@ -132,11 +132,11 @@ def test_collect_writes_memory_columns_and_the_page_draws_them(host, tmp_path):
     assert status == "finished" and col in rows[0] and all(r["status.imc"] == "ok" for r in rows)
     assert all(float(r[col]) > 0 for r in rows) and all(float(r["memory__socket_0__dram_read_GBps"]) == 0 for r in rows)
     text = timeline.page(c.topo, c.run_doc(), rows, "t", "s")
-    assert "메모리 소켓 1" in text and "NUMA 1 · 프로세스 구분 없음" in text and "DRAM 읽기·쓰기" in text
+    assert "소켓 1" in text and "NUMA 1 · 프로세스 구분 없음" in text and "DRAM 읽기·쓰기" in text
     assert text.count("(공통 축)") == 2                                   # 두 소켓이 같은 축
     tops = re.findall(r"([0-9.e+-]+) GB/s \(공통 축\)", text)
     assert len(set(tops)) == 1
     from observability.watch import render
-    assert "메모리 소켓 1" in render(c, {**{k: (float(v) if v.replace('.', '', 1).isdigit() else v) for k, v in rows[-1].items()},
+    assert "소켓 1" in render(c, {**{k: (float(v) if v.replace('.', '', 1).isdigit() else v) for k, v in rows[-1].items()},
                                        "tick_ms": int(rows[-1]["tick_ms"])})
     assert sorted(perf.closed) == sorted(perf.opened)                  # 끝낼 때 모두 닫았다

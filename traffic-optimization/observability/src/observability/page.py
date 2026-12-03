@@ -97,7 +97,9 @@ NAMES = {"cpu_cores": "CPU 사용", "instructions": "명령어", "cycles": "사�
          "psi_cpu_some": "PSI cpu", "psi_io_some": "PSI io", "psi_memory_some": "PSI memory",
          "context_switches": "문맥 전환", "cpu_migrations": "CPU 이동",
          "read_iops": "읽기 요청", "write_iops": "쓰기 요청", "read_qdepth": "읽기 큐 깊이", "write_qdepth": "쓰기 큐 깊이",
-         "read_await_ms": "읽기 평균 지연", "write_await_ms": "쓰기 평균 지연"}
+         "read_await_ms": "읽기 평균 지연", "write_await_ms": "쓰기 평균 지연",
+         "cpu_busy": "CPU 사용(노드 전체)", "cpu_user": "CPU 사용자", "cpu_system": "CPU 커널", "cpu_irq": "CPU 인터럽트",
+         "cpu_softirq": "CPU softirq", "cpu_iowait": "CPU I/O 대기"}
 ORDER = ["task", "gpu", "link", "rnic", "memory", "mbm", "kernel"]          # 표의 줄 순서
 SHOWN = set(ORDER) - {"kernel"}
 
@@ -123,12 +125,14 @@ def summary_html(summary, run):
     for col, st in sorted(iv["columns"].items(), key=lambda kv: order(kv[0])):
         c = cols.get(col) or {}
         metric = c.get("metric", "")
-        keep = c.get("channel") in SHOWN or (c.get("channel") == "kernel" and metric in ("psi_cpu_some", "psi_io_some",
-                                                                                      "psi_memory_some"))
+        keep = c.get("channel") in SHOWN or (c.get("channel") == "kernel" and (metric in ("psi_cpu_some", "psi_io_some",
+                                                                                       "psi_memory_some") or c.get("group") == "cpu"))
         if not keep or st.get("mean") is None or metric.endswith("_n") or not (st.get("max") or 0) > 0:
             continue
         if c.get("unit") == "GBps" and st["mean"] < 0.001 and (st.get("max") or 0) < 0.01:
             continue              # 거의 0(초당 1 MB 미만)인 바이트 줄은 표를 어지럽힌다(타임라인에는 남는다)
+        if c.get("group") == "cpu" and (st.get("max") or 0) < 0.05:
+            continue              # 소켓 CPU 의 0.05 코어 미만 줄도 같다
         u = util.get(col)
         ucell = (f"{u['mean_pct']:.1f}% / {u['p95_pct']:.1f}%" if u and u.get("mean_pct") is not None
                  else ("—" if not u else _e_reason(u.get("reason"))))

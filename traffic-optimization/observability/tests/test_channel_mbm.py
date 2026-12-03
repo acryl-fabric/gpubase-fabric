@@ -114,4 +114,4 @@ def test_collect_and_page_put_mbm_next_to_the_memory_controller(host, tmp_path):
     assert all(float(r["mbm__socket_0__mbm_total_GBps"]) > 0 and float(r["mbm__socket_0__mbm_local_GBps"]) == 0
                for r in rows)
     text = timeline.page(c.topo, c.run_doc(), rows, "t", "s")
-    assert "메모리 소켓 0" in text and "코어 트래픽 (MBM)" in text and "(공통 축)" in text
+    assert "소켓 0" in text and "코어 트래픽 (MBM)" in text and "(공통 축)" in text

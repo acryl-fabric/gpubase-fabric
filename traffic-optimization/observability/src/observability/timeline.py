@@ -122,10 +122,16 @@ def strips(topo, columns):
             out.append((f"{ {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]} {d['id'][5:]}",
                         sub if len(sub) <= 26 else sub[:25] + "…", kind, charts))
     numa_of = {s["id"]: s.get("numa") or [] for s in topo.get("sockets") or []}
-    sockets = sorted({c["target"] for c in columns if c.get("channel") in ("memory", "mbm") and c.get("role") == "value"},
-                     key=lambda t: (len(t), t))
+    sockets = sorted({c["target"] for c in columns if c.get("role") == "value" and (c.get("channel") in ("memory", "mbm")
+                      or (c.get("channel") == "kernel" and c.get("group") == "cpu"))}, key=lambda t: (len(t), t))
     for s in sockets:
         charts = []
+        cpu = {c["metric"]: (col, c) for col, c in _series(columns, lambda c: c["target"] == s and c.get("group") == "cpu")}
+        if "cpu_busy" in cpu:   # 노드의 모든 프로세스·커널, 축 = 그 소켓의 CPU 수
+            lim = (cpu["cpu_busy"][1].get("dims") or {}).get("limit")
+            cs = [("사용", cpu["cpu_busy"][0], False)] + [(n, cpu[m][0], True) for m, n in (("cpu_system", "커널"),
+                                                                                         ("cpu_softirq", "softirq"), ("cpu_iowait", "I/O 대기")) if m in cpu]
+            charts.append(("CPU 사용 (축 = CPU 수)" if lim else "CPU 사용", lim, "코어", cs))
         dram = _series(columns, lambda c: c["target"] == s and c["metric"] in ("dram_read", "dram_write"))
         if dram:          # 메모리 컨트롤러: DRAM 전부(장치 DMA 포함)
             charts.append(("DRAM 읽기·쓰기", "shared:memory", "GB/s",
@@ -138,7 +144,7 @@ def strips(topo, columns):
                             for col, c in mbm]))
         if charts:
             nodes = ", ".join(n.replace(":", " ").upper() for n in numa_of.get(s, []))
-            title = f"메모리 소켓 {s.split(':')[1]}" if s.startswith("socket:") else f"메모리 {s}"
+            title = f"소켓 {s.split(':')[1]}" if s.startswith("socket:") else s.replace(":", " ").upper()
             out.append((title, (nodes + " · " if nodes else "") + "프로세스 구분 없음", "memory", charts))
     psi = _series(columns, lambda c: c["target"] == "node" and c["metric"].startswith("psi_") and c["metric"].endswith("_some"))
     if psi:

@@ -150,6 +150,18 @@ def test_nvme_latency_is_queue_depth_over_requests_and_empty_without_requests():
     assert "읽기: 평균 0.8 · p95 0.8 · 최대 0.8" in svg and "쓰기: 값 없음" in svg     # 쓰기 요청이 없으면 지연도 없다
 
 
+def test_socket_strip_has_node_cpu_against_its_cpu_count():
+    def col(name, metric):
+        return {"col": name, "role": "value", "kind": "rate", "group": "cpu", "channel": "kernel", "target": "socket:1",
+                "metric": metric, "unit": "cores", "dims": {"limit": 64}}
+    cols = [col("b", "cpu_busy"), col("s", "cpu_system"), col("q", "cpu_softirq"), col("w", "cpu_iowait"), col("u", "cpu_user")]
+    topo = {"devices": [], "links": [], "sockets": [{"id": "socket:1", "numa": ["numa:1"]}]}
+    title, sub, kind, charts = timeline.strips(topo, cols)[0]
+    assert title == "소켓 1" and sub.startswith("NUMA 1")
+    assert charts == [("CPU 사용 (축 = CPU 수)", 64, "코어", [("사용", "b", False), ("커널", "s", True),
+                                                             ("softirq", "q", True), ("I/O 대기", "w", True)])]
+
+
 def test_no_rows_yet():
     assert "아직 수집된 줄이 없다" in timeline.timeline_svg({"devices": [], "links": []}, [], [])
 

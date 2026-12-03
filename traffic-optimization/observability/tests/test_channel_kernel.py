@@ -5,7 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""kernel 채널: PSI 비율, vmstat·numastat, IRQ 의 NUMA 별 횟수(공유 IRQ 제외), 링크 상태·AER."""
+"""kernel 채널: PSI 비율, vmstat·numastat, 소켓별 CPU 시간, IRQ 의 NUMA 별 횟수(공유 IRQ 제외), 링크 상태·AER."""
 import pytest
 
 from observability import topology as tp
@@ -80,7 +80,7 @@ def test_irq_rates_by_numa_and_shared_irqs_are_left_out(node):
     v, _ = two_reads(ch, fields, env, "irq", StepClock(), interrupts)
     assert v["0000:17:00.0|irq_numa0"] == 520 and v["0000:17:00.0|irq_numa1"] == 100
     assert v["0000:98:00.0|irq_numa1"] == 0
-    assert KernelChannel().groups("always") == {"kernel": 10, "irq": 30000, "pcie_health": 30000}
+    assert KernelChannel().groups("always") == {"kernel": 10, "cpu": 10, "irq": 30000, "pcie_health": 30000}
 
 
 def test_link_state_degraded_width_and_aer(node):
@@ -105,3 +105,57 @@ def test_no_psi_is_unsupported_not_zero(tmp_path):
     fields, avail = KernelChannel().probe(env, tp.build(env), "always")
     assert not any(f.metric.startswith("psi_") for f in fields)
     assert {a.status for a in avail if (a.metric or "").startswith("psi")} == {"unsupported"}
+
+
+def proc_stat(h, busy=None, irq0=3):
+    """CPU 마다 user nice system idle iowait irq softirq steal guest guest_nice. busy: {CPU: (user, system, irq, softirq, iowait)}.
+    irq0: 부팅 뒤 irq 칸의 기준값(0 이면 irq 를 세지 않는 커널)."""
+    lines = ["cpu  0 0 0 0 0 0 0 0 0 0"]
+    for c in range(CPUS):
+        u, sy, i, si, io = (busy or {}).get(c, (0, 0, 0, 0, 0))
+        lines.append(f"cpu{c} {u} 0 {sy} 1000 {io} {irq0 + i} {si} 7 0 0")
+    (h.root / "proc").mkdir(exist_ok=True)
+    (h.root / "proc" / "stat").write_text("\n".join(lines) + "\nintr 12345 0 0\nctxt 99\n")
+
+
+def test_cpu_time_is_summed_per_socket_in_cores(node):
+    h, env, topo = node
+    proc_stat(h)
+    ch = KernelChannel()
+    fields, avail = ch.probe(env, tp.build(env), "always")
+    cpu = [f for f in fields if f.group == "cpu"]
+    assert {f.target for f in cpu} == {"socket:0", "socket:1"} and cpu[0].dims["limit"] == 64
+    assert [f.metric for f in cpu if f.target == "socket:0"] == ["cpu_busy", "cpu_user", "cpu_system", "cpu_irq",
+                                                                 "cpu_softirq", "cpu_iowait"]
+    hz = cpu[0].dims["user_hz"]
+
+    def work():          # 2초 동안 소켓 0 의 CPU 3 과 64 가 꽉 참(user 1.5 + system 0.5 코어씩), 소켓 1 의 CPU 40 은 I/O 대기
+        proc_stat(h, {3: (3 * hz, hz, 0, 0, 0), 64: (3 * hz, hz, 0, 0, 0), 40: (0, 0, hz // 2, hz // 2, 2 * hz)})
+    v, fail = two_reads(ch, fields, env, "cpu", StepClock(), work, seconds=2.0)
+    assert v["socket:0|cpu_busy"] == pytest.approx(4.0) and v["socket:0|cpu_user"] == pytest.approx(3.0)
+    assert v["socket:0|cpu_system"] == pytest.approx(1.0) and v["socket:0|cpu_iowait"] == 0
+    assert v["socket:1|cpu_busy"] == pytest.approx(0.5) and v["socket:1|cpu_softirq"] == pytest.approx(0.25)
+    assert v["socket:1|cpu_iowait"] == pytest.approx(1.0) and not fail
+
+
+def test_iowait_that_goes_back_is_held_and_an_offline_cpu_empties_its_socket(node):
+    h, env, topo = node
+    proc_stat(h, {40: (0, 0, 0, 0, 500)})
+    ch = KernelChannel()
+    fields, _ = ch.probe(env, tp.build(env), "always")
+
+    def back():          # 커널이 iowait 를 되돌림(proc(5)), CPU 5 는 오프라인
+        proc_stat(h, {40: (0, 0, 0, 0, 480)})
+        text = (h.root / "proc" / "stat").read_text()
+        (h.root / "proc" / "stat").write_text("\n".join(l for l in text.splitlines() if not l.startswith("cpu5 ")))
+    v, fail = two_reads(ch, fields, env, "cpu", StepClock(), back)
+    assert v["socket:1|cpu_iowait"] == 0 and v["socket:0|cpu_busy"] is None and fail == {"socket:0": "error"}
+
+
+def test_a_kernel_that_does_not_count_irq_time_gets_no_irq_column(node):
+    h, env, topo = node
+    proc_stat(h, irq0=0)                 # 시험 노드 둘 다 부팅 뒤 irq 가 0 이었다(12/3)
+    fields, avail = KernelChannel().probe(env, tp.build(env), "always")
+    assert "cpu_irq" not in {f.metric for f in fields} and "cpu_busy" in {f.metric for f in fields}
+    assert next(a for a in avail if a.metric == "cpu_irq").status == "unsupported"
+

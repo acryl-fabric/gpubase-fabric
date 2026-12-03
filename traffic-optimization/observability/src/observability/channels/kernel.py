@@ -12,6 +12,15 @@ kernel (매 틱)
     = Δtotal_µs / 경과_µs × 100. 노드 전체 값이다.
   - /proc/vmstat 의 NUMA·이주 카운터(노드 전체, 초당).
   - /sys/devices/system/node/node<N>/numastat(그 노드 기준, 초당). numa_miss·other_node 가 원격 할당 쪽이다.
+cpu (매 틱)
+  - /proc/stat 의 CPU별 시간(USER_HZ 틱 누적)을 소켓(topology numa 의 socket, 없으면 NUMA 노드)별로 합한 코어
+    수(1 = 코어 하나를 다 씀). cpu_busy = user + nice + system + irq + softirq(steal 은 빼고, guest 는 user 에
+    이미 들어 있다), 그리고 cpu_user(user + nice)·cpu_system·cpu_irq·cpu_softirq·cpu_iowait. cpu_irq 는 커널이
+    하드웨어 인터럽트 시간을 따로 셀 때만 둔다(부팅 뒤 irq 칸이 모두 0 이면 빼고 이유를 남긴다). 노드의 모든
+    프로세스와 커널을 합한 값이라 작업별이 아니다(작업별은 task 채널). softirq 는 네트워크·블록 완료 처리,
+    iowait 는 I/O 를 기다리며 쉰 시간이다(사용이 아니다). 열의 dims.limit 은 그 소켓의 CPU 수다.
+  - 틱 기반 집계라 0.1 s 창에서는 거칠다(USER_HZ 100 이면 CPU 하나에 창마다 10틱). iowait 는 커널이 되돌리는
+    일이 있어(proc(5)) 소켓 합이 줄면 앞 값을 유지한다. 처음 본 CPU 가 빠지면(오프라인) 그 소켓은 빈 값이다.
 irq (상시 30 s, 프로파일 1 s)
   - 장치 MSI 인터럽트별 /sys/kernel/irq/<n>/per_cpu_count(CPU별 누적 횟수)를 처리 CPU 의 NUMA 로 합한 초당
     횟수. 누적값의 차분이라 읽기 사이의 인터럽트를 빠뜨리지 않는다. 처리한 CPU 의 위치이지 장치의 메모리
@@ -22,6 +31,7 @@ pcie_health (상시 30 s, 프로파일 5 s)
     절전에서도 정상이라 저하로 보지 않는다.
   - AER aer_dev_{correctable,nonfatal,fatal} 의 TOTAL_ERR_* 증가량. 하위 항목은 중복이라 읽지 않는다.
 """
+import os
 import re
 
 from ..topology import PCI_DEVICES, parse_gts
@@ -34,6 +44,26 @@ VMSTAT = ("numa_hit", "numa_miss", "numa_foreign", "numa_local", "numa_other", "
 NUMASTAT = ("numa_hit", "numa_miss", "numa_foreign", "local_node", "other_node")
 AER = (("correctable", "TOTAL_ERR_COR"), ("nonfatal", "TOTAL_ERR_NONFATAL"), ("fatal", "TOTAL_ERR_FATAL"))
 NODE_DIR = "/sys/devices/system/node"
+# /proc/stat cpuN 칸(0부터): 0 user 1 nice 2 system 3 idle 4 iowait 5 irq 6 softirq 7 steal
+CPU_STATES = (("cpu_busy", (0, 1, 2, 5, 6)), ("cpu_user", (0, 1)), ("cpu_system", (2,)), ("cpu_irq", (5,)),
+              ("cpu_softirq", (6,)), ("cpu_iowait", (4,)))
+
+
+def parse_proc_stat(text):
+    """/proc/stat → {CPU 번호: [틱, …]} (cpu 합계 줄은 뺀다)."""
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"^cpu(\d+)\s+(.*)$", line)
+        if m:
+            out[int(m.group(1))] = [int(x) for x in m.group(2).split()]
+    return out
+
+
+def user_hz():
+    try:
+        return os.sysconf("SC_CLK_TCK") or 100
+    except (ValueError, OSError, AttributeError):
+        return 100
 
 
 def parse_psi(text):
@@ -64,9 +94,12 @@ class KernelChannel(Channel):
         self.cpu_numa = {}
         self.links = []         # (링크 id, 첫 기능, 링크 최대 폭)
         self.aer = []           # 기능 id
+        self.cpu_groups = {}    # 소켓(또는 NUMA) id → [CPU 번호]
+        self._iowait = {}       # 소켓 → 마지막 iowait 합(줄지 않게)
+        self.cpu_states = CPU_STATES
 
     def groups(self, mode):
-        return {"kernel": 10, "irq": 30000 if mode == "always" else 1000,
+        return {"kernel": 10, "cpu": 10, "irq": 30000 if mode == "always" else 1000,
                 "pcie_health": 30000 if mode == "always" else 5000}
 
     def probe(self, env, topo, mode):
@@ -100,6 +133,26 @@ class KernelChannel(Channel):
                                     source=f"node{n['node']}/numastat {k}", verified="documented"))
             for c in parse_cpulist(n["cpus"]):
                 self.cpu_numa[c] = n["id"]
+        # 소켓별 CPU 시간
+        st, text = env.read_status("/proc/stat")
+        per_cpu = parse_proc_stat(text) if st == "ok" else {}
+        for n in topo["numa"]:
+            cpus = [c for c in parse_cpulist(n["cpus"]) if c in per_cpu] if n.get("cpus") else []
+            if cpus:
+                self.cpu_groups.setdefault(n.get("socket") or n["id"], []).extend(cpus)
+        hz = user_hz()
+        if self.cpu_groups and not any(len(v) > 5 and v[5] for v in per_cpu.values()):
+            self.cpu_states = tuple(x for x in CPU_STATES if x[0] != "cpu_irq")      # 부팅 뒤 irq 가 0 이면 세지 않는 커널
+            avail.append(Availability(self.name, "node", "unsupported", "커널이 하드웨어 인터럽트 시간을 따로 세지 않는다"
+                                      "(CONFIG_IRQ_TIME_ACCOUNTING 꺼짐 등): 끼어든 쪽의 시간에 들어간다", metric="cpu_irq"))
+        for target, cpus in sorted(self.cpu_groups.items(), key=lambda kv: (len(kv[0]), kv[0])):
+            cpus.sort()
+            for metric, _ in self.cpu_states:
+                fields.append(Field(self.name, "cpu", target, metric, "cores", "rate", (f"cpu:{target}:{metric}",),
+                                    scale=1 / hz, scope="node_all_processes", source="/proc/stat CPU별 시간의 소켓 합",
+                                    dims={"cpus": len(cpus), "limit": len(cpus), "user_hz": hz}, verified="documented"))
+        avail.append(Availability(self.name, "node", "ok" if self.cpu_groups else ("denied" if st == "denied" else "unsupported"),
+                                  "" if self.cpu_groups else f"/proc/stat: {st} 또는 CPU 의 소켓을 모른다", metric="cpu"))
         # 장치 IRQ: 모든 PCI 장치의 msi_irqs 로 소유를 찾는다
         owners = {}
         for name in env.listdir(PCI_DEVICES) or []:
@@ -161,6 +214,18 @@ class KernelChannel(Channel):
             for n in self.numa:
                 for k, v in parse_kv(env.read(f"{NODE_DIR}/node{n}/numastat")).items():
                     values[f"numa:{n}:{k}"] = v
+        elif group == "cpu":
+            per_cpu = parse_proc_stat(env.read("/proc/stat"))
+            for target, cpus in self.cpu_groups.items():
+                if not all(c in per_cpu and len(per_cpu[c]) >= 7 for c in cpus):
+                    fail[target] = "error"           # 오프라인이 된 CPU 가 있다
+                    continue
+                for metric, idx in self.cpu_states:
+                    v = sum(per_cpu[c][i] for c in cpus for i in idx)
+                    if metric == "cpu_iowait":
+                        v = max(v, self._iowait.get(target, v))
+                        self._iowait[target] = v
+                    values[f"cpu:{target}:{metric}"] = v
         elif group == "irq":
             for irq, dev in self.irqs:
                 text = env.read(f"/sys/kernel/irq/{irq}/per_cpu_count")

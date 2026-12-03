@@ -5,7 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""pause 채널: 드라이버별 이름표, 프로파일의 물리 포트 바이트, 틱 공통 마감."""
+"""pause 채널: 드라이버별 이름표, 두 모드의 물리 포트 바이트, 틱 공통 마감."""
 import threading
 
 import pytest
@@ -69,19 +69,20 @@ def env_of(h, stats, block=None):
     return HostEnv(root=h.root, ethtool=fake_ethtool(stats, block))
 
 
-def test_always_mode_has_pause_counters_and_profile_adds_phy_bytes(node):
+def test_both_modes_have_pause_counters_and_phy_bytes(node):
     h, stats = node
     env = env_of(h, stats)
     topo = tp.build(env)
     always, avail = PauseChannel().probe(env, topo, "always")
-    metrics = {f.metric for f in always if f.target == "netdev:ens9f0np0"}
+    metrics = {f.metric for f in always if f.target == "netdev:ens9f0np0" and f.channel == "pause"}
     assert metrics == {"rx_pause_frames_all", "tx_pause_frames_all", "rx_global_pause_frames", "tx_global_pause_frames",
                        "rx_global_pause_transitions", "tx_pause_storm_warning_events", "tx_pause_storm_error_events"}
     assert {a.status for a in avail} == {"ok"}
-    prof, _ = PauseChannel().probe(env, topo, "profile")
-    phy = [f for f in prof if f.channel == "link"]
-    assert {(f.metric, f.scope, f.direction) for f in phy if f.target == "netdev:ens9f0np0"} == \
-        {("rx_phy", "phy_port_frames", "to_host"), ("tx_phy", "phy_port_frames", "from_host")}
+    for mode in ("always", "profile"):
+        fields, _ = PauseChannel().probe(env, topo, mode)
+        phy = [f for f in fields if f.channel == "link"]
+        assert {(f.metric, f.scope, f.direction) for f in phy if f.target == "netdev:ens9f0np0"} == \
+            {("rx_phy", "phy_port_frames", "to_host"), ("tx_phy", "phy_port_frames", "from_host")}
     assert PauseChannel().groups("always") == {"ethtool": 5000}
 
 

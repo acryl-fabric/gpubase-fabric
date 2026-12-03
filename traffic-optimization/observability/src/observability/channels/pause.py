@@ -5,7 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""NIC 드라이버 통계에서 흐름 제어(pause·PFC)와 (프로파일에서) 물리 포트 바이트.
+"""NIC 드라이버 통계에서 흐름 제어(pause·PFC)와 물리 포트 바이트(mlx5).
 
 `ethtool -S` 와 같은 값을 ioctl 로 읽는다(HostEnv.ethtool_stats). 드라이버마다 이름이 달라 표로
 정규화한다: 방향(rx/tx), 범위(전역 global / 우선순위 N / PHY 의 모든 제어 프레임 all), 종류(frames /
@@ -94,7 +94,7 @@ class PauseChannel(Channel):
                                             calc="increment", dims=dims, source=f"{drv} ethtool {name}",
                                             verified=verified, topo_ref=d["link"]))
                         keys.append(name)
-                    elif mode == "profile" and name in PHY_BYTES.get(drv, {}):
+                    elif name in PHY_BYTES.get(drv, {}):          # 같은 읽기라 상시에도 비용이 없다
                         metric, direction = PHY_BYTES[drv][name]
                         fields.append(Field("link", "ethtool", nd, metric, "GBps", "rate", (f"eth:{ifname}:{name}",),
                                             scale=1 / GB, scope="phy_port_frames", direction=direction,

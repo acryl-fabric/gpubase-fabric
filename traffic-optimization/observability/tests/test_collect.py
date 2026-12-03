@@ -112,7 +112,7 @@ def test_profile_mode_reads_nic_stats_every_second(host, tmp_path):
     r = rows(tmp_path / "p")
     assert len(r) == 20 and int(r[1]["tick_ms"]) - int(r[0]["tick_ms"]) == 100
     assert [x["status.ethtool"] for x in r].count("ok") == 2 and {x["status.link"] for x in r} == {"ok"}
-    assert "link__netdev_ens9f0np0__rx_phy_GBps" in r[0]          # 프로파일에서만 물리 포트 바이트
+    assert "link__netdev_ens9f0np0__rx_phy_GBps" in r[0]          # 물리 포트 바이트(상시에도 있다)
 
 
 def test_a_failing_group_is_marked_and_others_continue(host, tmp_path, monkeypatch):

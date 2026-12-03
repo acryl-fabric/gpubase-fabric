@@ -12,19 +12,25 @@
 나무(`/proc/<pid>/task/<tid>/children`)의 모든 스레드에서 `/proc/<pid>/task/<tid>/status` 의
 `Cpus_allowed_list`·`Mems_allowed_list` 를 읽어 합친다. 수집 틱과 따로 도는 스레드라 0.1초 틱을 밀지 않는다.
 
-- cpus·mems: 모든 표본·스레드의 합집합. affinity_sets: 서로 다른 친화성 집합마다 본 스레드 수의 최댓값
-  (작업 안에서 풀을 나눠 묶었으면 여러 개). changed: 표본 사이에 합집합이나 집합 목록이 바뀌었다.
+- cpus·mems: 모든 표본·스레드의 합집합. 감싼 셸처럼 놀고 있는 스레드의 넓은 마스크도 들어간다.
+- affinity_sets: 서로 다른 친화성 집합마다 본 스레드 수의 최댓값과 그 스레드들이 표본 사이에 쓴 CPU 시간
+  (`/proc/.../stat` 의 utime+stime 증가, cpu_s)과 평균 코어 수(cores). 작업 안에서 풀을 나눠 묶었으면 여러 개.
+- cpus_active: CPU 시간의 5% 이상을 쓴 집합들의 합집합(실제로 일한 CPU). changed: 표본 사이에 합집합이나
+  집합 목록이 바뀌었다.
 - cgroup: 작업의 cgroup 에서 유효 cpuset 과 CPU 상한(v2 `cpu.max`, v1 `cfs_quota_us cfs_period_us`).
 - 메모리 정책(numactl --membind, set_mempolicy)은 `/proc/<pid>/numa_maps` 에만 보이는데, 큰 프로세스에서는 읽기가
   비싸고 주소 공간 잠금을 잡아 작업을 방해할 수 있어 읽지 않는다. Mems_allowed_list 는 cpuset 이 허락한 노드다.
 """
 import threading
+import time
 
+from .channels.kernel import user_hz
 from .topology_enrich import parse_cpulist
 
 FIRST_S = 1.0          # 작업이 실행 직후 친화성을 정하는 동안(numactl 등)은 건너뛴다
 PERIOD_S = 5.0
 MAX_TASKS = 4096       # 프로세스 나무가 이보다 크면 여기까지만 본다
+ACTIVE_SHARE = 0.05    # cpus_active 에 넣는 집합의 CPU 시간 몫
 
 
 def format_cpulist(cpus):
@@ -67,15 +73,25 @@ def tree(env, pid):
     return seen
 
 
+def cpu_ticks(stat):
+    """/proc/<pid>/task/<tid>/stat → utime + stime(클록 틱). 이름에 괄호·공백이 있어도 마지막 ')' 뒤로 센다."""
+    rest = (stat or "").rpartition(")")[2].split()
+    try:
+        return int(rest[11]) + int(rest[12])
+    except (IndexError, ValueError):
+        return None
+
+
 def sample(env, pid):
-    """→ {"processes": n, "threads": [(cpus 문자열, mems 문자열)]}. 작업이 끝났으면 빈 목록."""
+    """→ {"processes": n, "threads": [(cpus 문자열, mems 문자열, (pid, tid), CPU 틱 또는 None)]}.
+    작업이 끝났으면 빈 목록."""
     procs, threads = tree(env, pid), []
     for p in procs:
         for t in env.listdir(f"/proc/{p}/task") or []:
             st = env.read(f"/proc/{p}/task/{t}/status")
             cpus, mems = _field(st, "Cpus_allowed_list"), _field(st, "Mems_allowed_list")
             if cpus is not None:
-                threads.append((cpus, mems or ""))
+                threads.append((cpus, mems or "", (p, t), cpu_ticks(env.read(f"/proc/{p}/task/{t}/stat"))))
     return {"processes": len(procs), "threads": threads}
 
 
@@ -108,8 +124,13 @@ def cgroup(env, pid):
 class PlacementSampler:
     """작업 pid 를 느린 주기로 표본 조사한다. start() → (작업 동안) → stop() → as_dict()."""
 
-    def __init__(self, env, pid, first_s=FIRST_S, period_s=PERIOD_S):
+    def __init__(self, env, pid, first_s=FIRST_S, period_s=PERIOD_S, clock=None, hz=None):
         self.env, self.pid, self.first_s, self.period_s = env, pid, first_s, period_s
+        self.clock = clock or time.monotonic
+        self.hz = hz or user_hz()
+        self.ticks = {}                 # (pid, tid) → 지난 표본의 CPU 틱
+        self.cpu_ticks = {}             # (cpus, mems) → 표본 사이에 쓴 CPU 틱의 합
+        self.first_t = self.last_t = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
@@ -141,10 +162,19 @@ class PlacementSampler:
             return
         if not s["threads"]:
             return
-        counts = {}
-        for key in s["threads"]:
-            counts[key] = counts.get(key, 0) + 1
+        counts, used = {}, {}
+        for c, m, tid, ticks in s["threads"]:
+            counts[(c, m)] = counts.get((c, m), 0) + 1
+            old = self.ticks.get(tid)
+            if ticks is not None and old is not None and ticks >= old:
+                used[(c, m)] = used.get((c, m), 0) + ticks - old
+        self.ticks = {tid: ticks for _, _, tid, ticks in s["threads"] if ticks is not None}
+        now = self.clock()
         with self._lock:
+            for key, n in used.items():
+                self.cpu_ticks[key] = self.cpu_ticks.get(key, 0) + n
+            self.first_t = now if self.first_t is None else self.first_t
+            self.last_t = now
             before = (set(self.cpus), set(self.sets))
             for (c, m), n in counts.items():
                 self.cpus |= parse_cpulist(c)
@@ -165,11 +195,22 @@ class PlacementSampler:
 
     def as_dict(self):
         with self._lock:
+            span = (self.last_t - self.first_t) if self.first_t is not None else 0
+            total = sum(self.cpu_ticks.values())
+            sec = lambda key: self.cpu_ticks.get(key, 0) / self.hz
+            active = set()
+            for key, n in self.cpu_ticks.items():
+                if total and n >= ACTIVE_SHARE * total:
+                    active |= parse_cpulist(key[0])
             return {"samples": self.samples, "period_s": self.period_s, "processes_max": self.procs_max,
                     "threads_max": self.threads_max,
                     "cpus": format_cpulist(self.cpus) if self.cpus else None,
                     "mems": format_cpulist(self.mems) if self.mems else None,
-                    "affinity_sets": [{"cpus": c, "mems": m, "threads_max": n}
-                                      for (c, m), n in sorted(self.sets.items(), key=lambda kv: -kv[1])],
+                    "cpus_active": format_cpulist(active) if active else None,
+                    "measured_s": round(span, 3),
+                    "affinity_sets": [{"cpus": c, "mems": m, "threads_max": n, "cpu_s": round(sec((c, m)), 3),
+                                       "cores": round(sec((c, m)) / span, 3) if span > 0 else None}
+                                      for (c, m), n in sorted(self.sets.items(),
+                                                              key=lambda kv: (-self.cpu_ticks.get(kv[0], 0), -kv[1]))],
                     "changed": self.changed, "cgroup": self.cgroup, "errors": self.errors,
                     "memory_policy": "not_recorded"}

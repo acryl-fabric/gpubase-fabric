@@ -19,13 +19,15 @@ from test_collect import host        # noqa: F401  (fixture)
 
 
 def proc(root, pid, threads, children=()):
-    """가짜 /proc/<pid>: threads = {tid: (cpus, mems)}, 첫 스레드의 children 파일에 자식 pid."""
-    for i, (tid, (cpus, mems)) in enumerate(threads.items()):
+    """가짜 /proc/<pid>: threads = {tid: (cpus, mems[, CPU 틱])}, 첫 스레드의 children 파일에 자식 pid."""
+    for i, (tid, (cpus, mems, *ticks)) in enumerate(threads.items()):
         d = root / "proc" / str(pid) / "task" / str(tid)
         d.mkdir(parents=True, exist_ok=True)
         (d / "status").write_text(f"Name:\tx\nCpus_allowed:\tff\nCpus_allowed_list:\t{cpus}\n"
                                   f"Mems_allowed_list:\t{mems}\n")
         (d / "children").write_text(" ".join(map(str, children)) + " " if i == 0 and children else "")
+        t = ticks[0] if ticks else 0               # utime 은 14번째, stime 은 15번째 칸(이름에 공백·괄호)
+        (d / "stat").write_text(f"{tid} (a (b) c) S 1 1 1 0 -1 0 0 0 0 0 {t} 0 0 0 20 0 1 0\n")
 
 
 def test_cpulists_are_written_back_as_ranges():
@@ -38,7 +40,8 @@ def test_every_thread_of_the_job_and_its_children_is_counted(tmp_path):
     proc(tmp_path, 200, {200: ("40-41", "1")})
     proc(tmp_path, 300, {300: ("0", "0")})                       # 작업 밖 프로세스
     s = pl.sample(HostEnv(root=tmp_path), 100)
-    assert s["processes"] == 2 and sorted(s["threads"]) == [("0-127", "0-1"), ("32-39", "1"), ("40-41", "1")]
+    assert s["processes"] == 2 and sorted(x[:2] for x in s["threads"]) == [("0-127", "0-1"), ("32-39", "1"), ("40-41", "1")]
+    assert pl.cpu_ticks("7 (a) b) R 1 1 1 0 -1 0 0 0 0 0 30 12 0 0") == 42
     assert pl.sample(HostEnv(root=tmp_path), 999) == {"processes": 0, "threads": []}      # 끝난 작업
 
 
@@ -67,16 +70,20 @@ def test_cgroup_limits_come_from_v2_or_the_v1_controllers(tmp_path):
 
 
 def test_samples_are_merged_and_a_change_of_affinity_is_flagged(tmp_path):
-    proc(tmp_path, 100, {100: ("32-39", "1"), 101: ("32-39", "1")})
-    s = pl.PlacementSampler(HostEnv(root=tmp_path), 100)
+    now = [0.0]
+    proc(tmp_path, 100, {100: ("0-127", "0-1", 5), 101: ("32-39", "1", 0), 102: ("32-39", "1", 0)})
+    s = pl.PlacementSampler(HostEnv(root=tmp_path), 100, clock=lambda: now[0], hz=100)
     s.take()
     assert s.as_dict()["changed"] is False
-    proc(tmp_path, 100, {100: ("32-39", "1"), 101: ("32-39", "1"), 102: ("40-43", "1")})     # 작업이 풀을 하나 더 묶었다
+    now[0] = 10.0          # 10초 동안: 감싼 셸(0-127)은 놀고, 풀 32-39 의 두 스레드가 코어 2개, 새 풀 40-43 이 생김
+    proc(tmp_path, 100, {100: ("0-127", "0-1", 6), 101: ("32-39", "1", 1000), 102: ("32-39", "1", 1000),
+                         103: ("40-43", "1", 50)})
     s.take()
     d = s.as_dict()
-    assert (d["samples"], d["cpus"], d["mems"], d["threads_max"], d["changed"]) == (2, "32-43", "1", 3, True)
-    assert d["affinity_sets"] == [{"cpus": "32-39", "mems": "1", "threads_max": 2},
-                                  {"cpus": "40-43", "mems": "1", "threads_max": 1}]
+    assert (d["samples"], d["cpus"], d["mems"], d["threads_max"], d["changed"]) == (2, "0-127", "0-1", 4, True)
+    assert d["cpus_active"] == "32-39" and d["measured_s"] == 10.0      # 새 스레드(103)는 지난 표본이 없어 안 센다
+    assert d["affinity_sets"][0] == {"cpus": "32-39", "mems": "1", "threads_max": 2, "cpu_s": 20.0, "cores": 2.0}
+    assert {x["cpus"]: x["cpu_s"] for x in d["affinity_sets"]} == {"32-39": 20.0, "0-127": 0.01, "40-43": 0.0}
     assert d["memory_policy"] == "not_recorded"
 
 
@@ -93,3 +100,4 @@ def test_a_wrapped_job_records_where_it_could_run(host, tmp_path, monkeypatch):
                  "--post", "0.1", "--", sys.executable, "-c", job], env=env) == 0
     p = json.load(open(out / "run.json"))["task"]["placement"]
     assert p["samples"] >= 1 and p["cpus"] == str(cpu) and p["processes_max"] == 1
+    assert p["cpus_active"] in (str(cpu), None)          # 잠자는 작업은 CPU 시간이 거의 없다

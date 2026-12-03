@@ -22,10 +22,13 @@
   status=skip, 값·창 열은 빈 칸이다.
 - 묶음의 창 = 직전 성공 읽기 ~ 이번 읽기(스냅샷 읽기 중앙 시각). 읽기가 실패하면 창이 비고, 다음 성공
   읽기의 창이 그만큼 길다.
-- 줄 하나를 한 번에 쓰고 flush 한다. 끝낼 때 CSV 닫기 → (프로파일·작업) summary.json → run.json 최종 상태 →
-  (--html) 마지막 페이지 → .lock 삭제.
+- 줄 하나를 한 번에 쓰고 flush 한다(store.RowStore). 끝낼 때 CSV 닫기 → (프로파일·작업) summary.json → run.json
+  최종 상태 → (--html) 마지막 페이지 → .lock 삭제.
 - --html: 수집 중에는 페이지를 별도 프로세스(page.spawn)가 실행 폴더를 읽어 그린다. 수집 프로세스는 그리지
-  않는다(GIL 을 나누면 0.1초 간격에서 틱을 놓친다).
+  않는다(GIL 을 나누면 0.1초 간격에서 틱을 놓친다). 명령을 감싼 실행(작업 프로파일)은 사후에 보는 것이라 수집
+  중 페이지를 그리지 않고 끝날 때 보고서 한 장만 쓴다.
+- 구간 표시: 감싼 작업이 PROF_MARK 로 start 를 처음 남기면 그때부터 표시한 구간(앞뒤 --pre·--post 여유)만
+  series.csv 에 남는다. 그 전에 쓴 줄은 지운다. 표시가 없으면 작업 전체가 남는다(store.py).
 - `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
   종료 코드는 run.json 의 task 에. 수집이 먼저 끝나면(SIGTERM, Ctrl-C) 작업을 끝낸다.
 """
@@ -56,6 +59,7 @@ from . import marks
 from . import page
 from . import summary
 from .run import ColumnSet, dumps, prepare_out_file, write_atomic
+from .store import RowStore
 from .task import Task
 
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
@@ -187,8 +191,8 @@ class Collector:
         else:
             write_atomic(os.path.join(self.out, "topology.json"), dumps(self.topo))
             self.write_run_json()
-            self.csv_f = open(os.path.join(self.out, "series.csv"), "w", newline="", encoding="utf-8")
-            self._write_row(self.header)
+            self.store = RowStore(os.path.join(self.out, "series.csv"), self._line(self.header), self.interval_ms,
+                                  keep_ms=None, pre_ms=round(self.pre_s * 1000), post_ms=round(self.post_s * 1000))
             self.events = Events(os.path.join(self.out, "events.jsonl"))
         for ch in self.channels:
             ch.start(env, self.clock)
@@ -199,7 +203,8 @@ class Collector:
             "tool_version": VERSION, "argv": self.argv, "mode": self.mode, "interval_ms": self.interval_ms,
             "mono0": self.clock.mono0, "wall0_ms": round(self.clock.wall0 * 1000),
             "started_ms": self.started_ms, "ended_ms": ended_ms, "status": self.status,
-            "rows": getattr(self, "rows", 0),
+            "rows": self.store.rows if getattr(self, "store", None) else getattr(self, "rows", 0),
+            **({"store": self.store.as_dict()} if getattr(self, "store", None) else {}),
             "groups": {g: {"channel": v["channel"].name, "period_ms": v["period_ms"]} for g, v in self.groups.items()},
             "availability": self.availability, "columns": self.columns.dictionary(),
             "events_dropped": getattr(getattr(self, "events", None), "dropped", {}),
@@ -211,11 +216,11 @@ class Collector:
     def write_run_json(self, ended_ms=None):
         write_atomic(os.path.join(self.out, "run.json"), dumps(self.run_doc(ended_ms)))
 
-    def _write_row(self, cells):
+    @staticmethod
+    def _line(cells):
         buf = io.StringIO()
         csv.writer(buf, lineterminator="\n").writerow(cells)
-        self.csv_f.write(buf.getvalue())     # 줄 하나를 한 번에 쓴다
-        self.csv_f.flush()
+        return buf.getvalue()
 
     # ------------------------------------------------------------------ 한 틱
     def _read(self, g, tick_ms):
@@ -279,17 +284,23 @@ class Collector:
                 if first is None:
                     first = tick_ms
                 row = self.tick(tick_ms, skipped, prev)
+                if self.marks is not None:
+                    new = self.marks.new()
+                    if new:
+                        self.store.on_marks(sorted(new))
+                        self.events.add(tick_ms, "marks", count=len(new), segments_only=self.store.segments_only)
                 if tick_ms != first:
                     cells = [self._fmt(row.get(c)) for c in self.header]
                     if self.out is not None:
-                        self._write_row(cells)
+                        self.store.add(tick_ms, self._line(cells))
                     self.rows += 1
                     if self.on_row:
                         self.on_row(row)
                     if self.max_rows and self.rows >= self.max_rows:
                         break
-                    if self.html and self.out is not None and tick_ms % self.html_every_ms < self.interval_ms:
-                        self.write_html(live=True)
+                    if (self.html and self.out is not None and self.task is None
+                            and tick_ms % self.html_every_ms < self.interval_ms):
+                        self.write_html(live=True)     # 작업 프로파일은 사후에 본다(끝날 때 한 장)
                 if self.task is not None:
                     end_at = self._step_task(tick_ms, first, end_at)
                     if end_at is not None and self.clock.now() >= end_at:
@@ -411,8 +422,8 @@ class Collector:
                 fn()
             except Exception as e:
                 errors.append(e)
-        if getattr(self, "csv_f", None):
-            step(self.csv_f.close)
+        if getattr(self, "store", None):
+            step(self.store.close)
         if getattr(self, "marks", None) is not None:
             step(self.marks.new)              # 끝에 덧붙은 줄까지 읽어 깨진 줄 수를 맞춘다
         if getattr(self, "events", None):

@@ -128,6 +128,8 @@ def parser():
 
     c = sub.add_parser("collect", help="통합 수집", description="틱 격자에 맞춰 장치·커널 카운터를 모아 실행 폴더에 남긴다")
     c.add_argument("--out", required=True, metavar="DIR", help="실행 폴더(없거나 비어 있어야 한다)")
+    c.add_argument("--prometheus", type=int, metavar="PORT", help="최신 행을 Prometheus 게이지로 이 포트에서 내보낸다(/metrics)")
+    c.add_argument("--prometheus-addr", default="127.0.0.1", metavar="ADDR", help="내보낼 주소(기본 127.0.0.1, 인증 없음)")
     c.add_argument("--mode", choices=("always", "profile"), default=None,
                    help="always: 상시(기본 1 s, 가벼운 항목) | profile: 작업 프로파일(기본 0.1 s, 항목 많이). "
                         "기본은 명령을 감싸면 profile, 아니면 always")

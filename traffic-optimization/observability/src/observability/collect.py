@@ -65,6 +65,7 @@ from .channels.task import TaskChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
 from . import marks
 from . import page
+from . import prom
 from . import summary
 from .placement import PlacementSampler
 from .run import ColumnSet, dumps, prepare_out_file, write_atomic
@@ -136,7 +137,7 @@ class Collector:
 
     def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
                  node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800,
-                 on_row=None, max_rows=None, render=None, task=None, pre_s=2.0, post_s=2.0, keep_s=None):
+                 on_row=None, max_rows=None, render=None, task=None, pre_s=2.0, post_s=2.0, keep_s=None, prom=None):
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
@@ -153,6 +154,7 @@ class Collector:
         self.render = render or page.spawn
         self.task, self.pre_s, self.post_s = task, pre_s, post_s
         self.keep_s = keep_s
+        self.prom = prom             # prom.Exporter: 줄마다 최신 값을 게이지로(collect --prometheus)
         self._render = None          # 수집 중 페이지를 그리는 프로세스
 
     # ------------------------------------------------------------------ 준비
@@ -199,6 +201,8 @@ class Collector:
         self.run_id = str(uuid.uuid4())
         self.started_ms = self.clock.utc_ms(self.clock.now())
         self.header = self.columns.header()
+        if self.prom is not None:
+            self.prom.configure(self.columns.dictionary())
         self.rows = 0
         if self.out is None:
             self.events = NullEvents()
@@ -315,6 +319,8 @@ class Collector:
                     self.rows += 1
                     if self.on_row:
                         self.on_row(row)
+                    if self.prom is not None:
+                        self.prom.update(row)
                     if self.max_rows and self.rows >= self.max_rows:
                         break
                     if (self.html and self.out is not None and self.task is None
@@ -514,21 +520,37 @@ def cmd_collect(args, env=None):
     if why:
         print(why, file=sys.stderr)
         return 2
+    exporter, server = None, None
+    if args.prometheus is not None:        # 수집을 시작하기 전에 포트를 연다(못 열면 바로 끝낸다)
+        exporter = prom.Exporter()
+        try:
+            server = prom.serve(exporter, args.prometheus, args.prometheus_addr)
+        except OSError as e:
+            print(f"Prometheus 포트를 열 수 없다({args.prometheus_addr}:{args.prometheus}): {e.strerror or e}",
+                  file=sys.stderr)
+            return 2
     clock = Clock()
     task = Task(command, clock, redact=args.redact_cmd) if command else None
     c = Collector(env, args.out, mode=mode, interval_ms=round(args.interval * 1000) if args.interval else None,
                   duration_s=args.duration, channels=names, tools=not args.no_tools, node=args.node,
                   argv=argv, clock=clock, html=args.html, html_every_s=args.html_every,
-                  html_window_s=args.html_window, task=task, pre_s=args.pre, post_s=args.post, keep_s=keep_s)
+                  html_window_s=args.html_window, task=task, pre_s=args.pre, post_s=args.post, keep_s=keep_s,
+                  prom=exporter)
     old = {s: signal.signal(s, c.stop) for s in (signal.SIGTERM,)}
     try:
         status = c.run()
     except RunFolderError as e:
         print(e, file=sys.stderr)
         return 2
+    except prom.PromError as e:          # Prometheus 계열이 겹친다
+        print(e, file=sys.stderr)
+        return 2
     finally:
         for s, h in old.items():
             signal.signal(s, h)
+        if server is not None:
+            server.shutdown()
+            server.server_close()
     if task is not None and status != "failed":
         if task.status == "exec_failed":
             return 127

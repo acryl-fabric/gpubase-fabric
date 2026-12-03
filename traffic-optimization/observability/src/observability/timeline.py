@@ -314,8 +314,10 @@ table.sum th{color:#4b5560;font-weight:600}code{font-size:12px;background:#f1f3f
 """
 
 
-def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=None, marks=None, extra_html=""):
-    """토폴로지(위) + 타임라인(아래). refresh_s 를 주면 그 주기로 스스로 새로고침한다(모니터링)."""
+def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=None, marks=None, extra_html="",
+         body_html=None):
+    """토폴로지(위) + 타임라인(아래). refresh_s 를 주면 그 주기로 스스로 새로고침한다(모니터링).
+    body_html 을 주면 타임라인 하나 대신 그것을 넣는다(구간마다 타임라인)."""
     # HTML 새로고침은 정수 초다. 0 이면 브라우저가 쉬지 않고 다시 읽으므로 1초 아래는 1초로 올린다.
     meta = (f"<meta http-equiv='refresh' content='{max(1, round(refresh_s))}'>" if refresh_s else "")
     info = (f"<p class=meta>노드 <b>{_e(run.get('node'))}</b> · 모드 <b>{_e(run.get('mode'))}</b> · 간격 "
@@ -327,4 +329,6 @@ def page(topo, run, rows, title, subtitle, refresh_s=None, t0_ms=None, t1_ms=Non
             f"<h2>타임라인</h2><p class=sub>링크 바이트 그래프의 높이 = 링크 용량(높이가 곧 활용률), 가운데 점선 = 50%. "
             f"실선 장치→호스트·수신·읽기, 점선 반대 방향. 옅은 띠 = 같은 픽셀 칸의 최소~최대. "
             f"'추정'은 PCIe 가 아니라 장치가 본 데이터를 센 값. 시각은 이 서버의 현지 시각.</p>"
-            f"<div class=wrap>{timeline_svg(topo, run.get('columns', []), rows, t0_ms, t1_ms, marks)}</div></body></html>")
+            + (body_html if body_html is not None else
+               f"<div class=wrap>{timeline_svg(topo, run.get('columns', []), rows, t0_ms, t1_ms, marks)}</div>")
+            + "</body></html>")

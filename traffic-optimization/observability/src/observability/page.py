@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 from . import timeline
 from .run import prepare_out_file, write_atomic
@@ -113,6 +114,33 @@ def summary_html(summary, run):
     iv = next((i for i in summary.get("intervals", []) if i["name"] == "task"), (summary.get("intervals") or [None])[0])
     if iv is None:
         return ""
+    head = f"<h2>요약 — {'작업 구간' if iv['name'] == 'task' else '실행 전체'} ({iv['duration_s']}초)</h2>"
+    return head + task_meta(summary, iv) + interval_table(iv, run) + NOTE
+
+
+NOTE = ("<p class=sub>평균은 각 값의 실제 창과 구간의 겹침으로 가중했다. 사용률은 분자 열 / 링크 용량(평균 / p95). "
+        "GPU 는 GPU 가 센 PCIe 몫(헤더 포함), NVMe·NIC 는 장치 쪽 바이트로 본 추정이다. 링크 전체 사용률은 직접 관측하지 못한다.</p>")
+
+
+def task_meta(summary, iv, command=True):
+    """작업 한 줄: 명령·상태·종료 코드(command)와 그 구간의 CPU 초·IPC·메모리 요청."""
+    t = summary.get("task") or {}
+    derived = (iv.get("task") or {}) if iv else {}
+    if not t:
+        return ""
+    parts = []
+    if command:
+        parts.append(f"명령 <code>{timeline._e(' '.join(t.get('argv') or []))}</code> · 상태 <b>{timeline._e(t.get('status'))}</b>"
+                     + (f" · 종료 코드 <b>{t['exit_code']}</b>" if t.get("exit_code") is not None else "")
+                     + (f" · 신호 <b>{t['signal']}</b>" if t.get("signal") else ""))
+    if derived.get("ipc") is not None:
+        parts.append(f"CPU {_fmt(derived['cpu_seconds'])}초 · IPC {_fmt(derived['ipc'])} · 메모리 요청 "
+                     f"{_fmt(derived['llc_miss_mem_GB'])} GB")
+    return f"<p class=meta>{' · '.join(parts)}</p>" if parts else ""
+
+
+def interval_table(iv, run):
+    """구간 하나의 열별 평균·p95·최대·사용률 표."""
     cols = {c["col"]: c for c in run.get("columns", [])}
     util = {u["column"]: u for u in iv.get("utilization", [])}
     rows = []
@@ -144,20 +172,43 @@ def summary_html(summary, run):
             if d.get(k) is not None:
                 rows.append(f"<tr><td>{timeline._e(target)}</td><td>{timeline._e(NAMES[k])}</td><td>{_fmt(d[k])}</td>"
                             f"<td>—</td><td>—</td><td>ms</td><td>—</td></tr>")
-    t = summary.get("task") or {}
-    derived = iv.get("task") or {}
-    head = f"<h2>요약 — {'작업 구간' if iv['name'] == 'task' else '실행 전체'} ({iv['duration_s']}초)</h2>"
-    meta = ""
-    if t:
-        meta = (f"<p class=meta>명령 <code>{timeline._e(' '.join(t.get('argv') or []))}</code> · 상태 <b>{timeline._e(t.get('status'))}</b>"
-                + (f" · 종료 코드 <b>{t['exit_code']}</b>" if t.get("exit_code") is not None else "")
-                + (f" · 신호 <b>{t['signal']}</b>" if t.get("signal") else "")
-                + (f" · CPU {_fmt(derived['cpu_seconds'])}초 · IPC {_fmt(derived['ipc'])} · 메모리 요청 "
-                   f"{_fmt(derived['llc_miss_mem_GB'])} GB" if derived.get("ipc") is not None else "") + "</p>")
-    note = ("<p class=sub>평균은 각 값의 실제 창과 구간의 겹침으로 가중했다. 사용률은 분자 열 / 링크 용량(평균 / p95). "
-            "GPU 는 GPU 가 센 PCIe 몫(헤더 포함), NVMe·NIC 는 장치 쪽 바이트로 본 추정이다. 링크 전체 사용률은 직접 관측하지 못한다.</p>")
-    return (head + meta + "<table class=sum><tr><th>대상</th><th>지표</th><th>평균</th><th>p95</th><th>최대</th><th>단위</th>"
-            "<th>사용률 평균 / p95</th></tr>" + "".join(rows) + "</table>" + note)
+    return ("<table class=sum><tr><th>대상</th><th>지표</th><th>평균</th><th>p95</th><th>최대</th><th>단위</th>"
+            "<th>사용률 평균 / p95</th></tr>" + "".join(rows) + "</table>")
+
+
+SEGMENTS_MAX = 20         # 구간마다 타임라인 하나. 그보다 많으면 앞의 것만 그리고 나머지는 목록에만
+
+
+def _clock(ms):
+    return time.strftime("%H:%M:%S", time.localtime(ms / 1000))
+
+
+def segment_report(topo, run, rows, segs, points, summary):
+    """표시한 구간마다: 제목, 요약 표, 그 구간(앞뒤 여유 포함)만의 타임라인. → (위 목록 HTML, 구간 HTML)."""
+    from .summary import RESERVED
+    pre, post = round((run.get("pre_s") or 0) * 1000), round((run.get("post_s") or 0) * 1000)
+    step = run.get("interval_ms") or 0
+    ivs = {i["name"]: i for i in (summary or {}).get("intervals", [])}
+    head = (f"<h2>표시한 구간 ({len(segs)}개)</h2>" + task_meta(summary or {"task": run.get("task")}, None)
+            + "<table class=sum><tr><th>구간</th><th>시작(현지)</th><th>길이(초)</th><th>비고</th></tr>"
+            + "".join(f"<tr><td>{timeline._e(sg['name'])}</td><td>{_clock(sg['start_ms'])}</td>"
+                      f"<td>{(sg['end_ms'] - sg['start_ms']) / 1000:.3g}</td><td>"
+                      f"{'끝 표시 없음(작업 끝에서 닫음)' if sg['open'] else ''}"
+                      f"{' · 타임라인 생략' if k >= SEGMENTS_MAX else ''}</td></tr>" for k, sg in enumerate(segs))
+            + "</table>")
+    body = []
+    for sg in segs[:SEGMENTS_MAX]:
+        a, b = sg["start_ms"] - pre, sg["end_ms"] + post
+        part = [r for r in rows if a < int(r["tick_ms"]) <= b + step]
+        lines = [(f"{sg['name']} 시작", sg["start_ms"])] + ([] if sg["open"] else [(f"{sg['name']} 끝", sg["end_ms"])])
+        lines += [(n, t) for n, t in points if a <= t <= b]
+        name = sg["name"] + " (구간)" if sg["name"] in RESERVED else sg["name"]
+        iv = ivs.get(name)
+        body.append(f"<h3>구간 {timeline._e(sg['name'])} — {(sg['end_ms'] - sg['start_ms']) / 1000:.3g}초 "
+                    f"({_clock(sg['start_ms'])}~{_clock(sg['end_ms'])})</h3>"
+                    + (task_meta(summary, iv, command=False) + interval_table(iv, run) if iv else "")
+                    + f"<div class=wrap>{timeline.timeline_svg(topo, run.get('columns', []), part, a, b, lines)}</div>")
+    return head + NOTE, "".join(body)
 
 
 def _e_reason(text):
@@ -180,12 +231,19 @@ def render_run(out, window_s=None, refresh_s=None):
         sub = f"수집 끝 — 마지막 {_span(window_s)}" if window_s else "실행 전체"
     t = run.get("task") or {}
     marks = [(n, t[k]) for n, k in (("작업 시작", "start_ms"), ("작업 끝", "end_ms")) if t.get(k)]
-    extra = ""
+    extra, summ = "", None
     sp = os.path.join(out, "summary.json")
     if os.path.exists(sp) and not refresh_s:
         with open(sp, encoding="utf-8") as f:
-            extra = summary_html(json.load(f), run)
+            summ = json.load(f)
+        extra = summary_html(summ, run)
     title = f"{'작업 프로파일' if t else '노드 모니터링'} — {run.get('node')}"
+    if t and not refresh_s:
+        from .summary import marks_of
+        segs, points = marks_of(run, out)
+        if segs:                        # 표시한 구간마다 요약 표와 타임라인
+            extra, body = segment_report(topo, run, rows, segs, points, summ)
+            return timeline.page(topo, run, rows, title, f"{sub} — 표시한 구간만 저장", extra_html=extra, body_html=body)
     return timeline.page(topo, run, rows, title, sub, refresh_s=refresh_s, marks=marks, extra_html=extra)
 
 

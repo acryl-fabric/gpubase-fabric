@@ -92,3 +92,21 @@ def test_a_marked_job_keeps_its_segment_and_gets_one_report_at_the_end(host, tmp
     assert kept[0] > seg["start_ms"] - 100 - 50 - 1 and kept[-1] < seg["end_ms"] + 100 + 50 + 51
     run = json.load(open(out / "run.json"))
     assert run["store"]["segments_only"] and run["rows"] == len(kept) < run["store"]["rows_total"]
+
+
+def test_the_report_has_a_table_and_a_timeline_per_segment(host, tmp_path):
+    h, env, stats = host
+    out = tmp_path / "r"
+    m = 'echo "$(date +%s%3N),{},{}" >> "$PROF_MARK"'
+    job = "; ".join([m.format("start", "load"), "sleep 0.2", m.format("end", "load"), "sleep 0.3",
+                     m.format("start", "train"), "sleep 0.1", m.format("mark", "step 1"), "sleep 0.2"])
+    assert main(["collect", "--out", str(out), "-i", "0.05", "--channels", "link", "--no-tools", "--pre", "0.1",
+                 "--post", "0.1", "--html", str(tmp_path / "p.html"), "--", "sh", "-c", job], env=env) == 0
+    text = (tmp_path / "p.html").read_text()
+    assert "표시한 구간 (2개)" in text and "표시한 구간만 저장" in text
+    assert text.count("<h3>구간 ") == 2 and text.count("<svg") >= 3            # 토폴로지 + 구간마다 타임라인
+    assert "끝 표시 없음(작업 끝에서 닫음)" in text                          # train 은 end 없이 작업이 끝났다
+    assert "load 시작" in text and "load 끝" in text and "step 1" in text and "train 끝" not in text
+    assert text.count("<table class=sum>") == 3                              # 목록 + 구간마다 요약 표
+    assert main(["page", str(out), "--html", str(tmp_path / "again.html")]) == 0     # 사후에 다시 그려도 같다
+    assert (tmp_path / "again.html").read_text().count("<h3>구간 ") == 2

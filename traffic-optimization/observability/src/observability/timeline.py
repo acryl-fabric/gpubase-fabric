@@ -181,8 +181,9 @@ def _stats(vals):
     return sum(v) / len(v), p95, v[-1]
 
 
-def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
-    """한 차트. per_window: {열: [창 길이(초)]} — 증가량을 초당으로 바꿀 때 쓴다."""
+def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window, group_of=None):
+    """한 차트. per_window: {열: [창 길이(초)]} — 증가량을 초당으로 바꿀 때 쓴다.
+    group_of: {열: 묶음} — 그 묶음을 읽지 않은 줄(status=skip)은 점도 빈 값도 아니라 건너뛴다(선을 끊지 않는다)."""
     h = STRIP_H - 14
     g = [f"<text class=s x='{LABEL_W - 8}' y='{y0 + 14}' text-anchor='end'>{_e(title)}</text>",
          f"<rect class='plot' x='{LABEL_W}' y='{y0 + 4}' width='{PLOT_W}' height='{h}'></rect>",
@@ -190,7 +191,11 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
     data = []
     for name, col, dashed in series:
         pts = []
+        first = col[1] if isinstance(col, tuple) else col[0] if isinstance(col, list) else col
+        skip_key = f"status.{(group_of or {}).get(first)}"
         for r in rows:
+            if r.get(skip_key) == "skip":
+                continue
             if isinstance(col, tuple):          # ("div", 분자, 분모, 배율): 분모가 0 이거나 없으면 빈 값
                 a, b = _num(r.get(col[1])), _num(r.get(col[2]))
                 pts.append((r["_t"], a / b * col[3] if a is not None and b else None))
@@ -212,18 +217,26 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
              f"<text class=ax x='{LABEL_W + PLOT_W + 4}' y='{y0 + h + 4}'>0</text>")
     span = max(t1 - t0, 1e-9)
     stats_lines = []
+    y = lambda v: y0 + 4 + h - min(max(v, 0), top) / top * h
     for name, col, dashed, pts in data:
-        cols = {}
-        for t, v in pts:
+        runs, cur = [], {}            # 빈 값에서 선을 끊는다(빈 창 건너편과 잇지 않는다)
+        for t, v in sorted(pts, key=lambda p: p[0]):
             if v is None:
+                if cur:
+                    runs.append(cur)
+                cur = {}
                 continue
-            x = int((t - t0) / span * (PLOT_W - 1))
-            cols.setdefault(x, []).append(v)
-        y = lambda v: y0 + 4 + h - min(max(v, 0), top) / top * h
-        if cols:
+            cur.setdefault(int((t - t0) / span * (PLOT_W - 1)), []).append(v)
+        if cur:
+            runs.append(cur)
+        for cols in runs:
             xs = sorted(cols)
+            mean = lambda x: sum(cols[x]) / len(cols[x])
+            if len(xs) == 1:          # 홀로 있는 값은 점으로
+                g.append(f"<circle cx='{LABEL_W + xs[0]}' cy='{y(mean(xs[0])):.1f}' r='1.8' fill='{color}'></circle>")
+                continue
             band = [f"{LABEL_W + x},{y(max(cols[x])):.1f}" for x in xs] + [f"{LABEL_W + x},{y(min(cols[x])):.1f}" for x in reversed(xs)]
-            line = [f"{LABEL_W + x},{y(sum(cols[x]) / len(cols[x])):.1f}" for x in xs]
+            line = [f"{LABEL_W + x},{y(mean(x)):.1f}" for x in xs]
             g.append(f"<polygon points='{' '.join(band)}' fill='{color}' opacity='0.15'></polygon>")
             g.append(f"<polyline points='{' '.join(line)}' fill='none' stroke='{color}' stroke-width='1.6'"
                      f"{' stroke-dasharray=' + chr(39) + '4 3' + chr(39) if dashed else ''}></polyline>")
@@ -251,6 +264,7 @@ def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None, marks=None):
             return (b - a) / 1000 if a is not None and b is not None and b > a else None
         return f
     per_window = {c["col"]: window_s(c["col"]) for c in columns if c.get("role") == "value" and c.get("kind") == "increment"}
+    group_of = {c["col"]: c.get("group") for c in columns}
     layout = strips(topo, columns)
     shared = {}
     for _, _, _, charts in layout:
@@ -265,7 +279,7 @@ def timeline_svg(topo, columns, rows, t0_ms=None, t1_ms=None, marks=None):
             name, ymax, unit, series = ch
             if isinstance(ymax, str):
                 ymax = ("shared", shared.get(ymax, 0) * 1.15 or 1.0)
-            parts.append(_chart(y, name, ymax, unit, series, rows, t0, t1, COLORS[kind], per_window))
+            parts.append(_chart(y, name, ymax, unit, series, rows, t0, t1, COLORS[kind], per_window, group_of))
             y += STRIP_H
         y += 10
     span_c = max(t1 - t0, 1e-9)

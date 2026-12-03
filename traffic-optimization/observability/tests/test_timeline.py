@@ -162,6 +162,23 @@ def test_socket_strip_has_node_cpu_against_its_cpu_count():
                                                              ("softirq", "q", True), ("I/O 대기", "w", True)])]
 
 
+def test_lines_break_at_empty_windows_and_a_lone_value_is_a_dot():
+    cols = [{"col": "v", "role": "value", "kind": "rate", "group": "link", "channel": "link", "target": "0000:98:00.0",
+             "metric": "read", "unit": "GBps", "dims": {}}]
+    topo = {"devices": [{"id": "0000:98:00.0", "kind": "nvme", "physfn": None, "link": None}], "links": []}
+    vals = ["1", "2", "", "", "3", "4", "", "5"]
+    rows = [{"tick_ms": str(1000 * (i + 1)), "win.link.start_ms": str(1000 * i), "win.link.end_ms": str(1000 * (i + 1)), "v": v}
+            for i, v in enumerate(vals)]
+    svg = timeline.timeline_svg(topo, cols, rows)
+    assert svg.count("<polyline") == 2 and svg.count("<circle") == 1
+    # 5초마다 읽는 묶음: 사이 줄은 status=skip 이라 끊지 않는다
+    rows = [{"tick_ms": str(1000 * (i + 1)), "status.link": "ok" if i % 5 == 4 else "skip",
+             "win.link.start_ms": str(1000 * (i - 4)) if i % 5 == 4 else "", "win.link.end_ms": str(1000 * (i + 1)) if i % 5 == 4 else "",
+             "v": "2" if i % 5 == 4 else ""} for i in range(15)]
+    svg = timeline.timeline_svg(topo, cols, rows)
+    assert svg.count("<polyline") == 1 and svg.count("<circle") == 0
+
+
 def test_no_rows_yet():
     assert "아직 수집된 줄이 없다" in timeline.timeline_svg({"devices": [], "links": []}, [], [])
 

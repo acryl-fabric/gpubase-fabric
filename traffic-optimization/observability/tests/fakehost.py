@@ -145,6 +145,15 @@ class FakeHost:
         d.mkdir(parents=True, exist_ok=True)
         (d / "stat").write_text(f"    {reads} 0 {read_sectors} {read_ms} {writes} 0 {write_sectors} {write_ms} 0 12 12 0 0 0 0 0 0\n")
 
+    def nvme_hwmon(self, bdf, ctrl="nvme0", milli_c=35000, max_milli_c=85850):
+        """NVMe 컨트롤러 hwmon: temp1_input(밀리 °C), temp1_max(경고 온도)."""
+        d = self.paths[bdf] / "nvme" / ctrl / "hwmon0"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "temp1_label").write_text("Composite\n")
+        (d / "temp1_input").write_text(f"{milli_c}\n")
+        if max_milli_c is not None:
+            (d / "temp1_max").write_text(f"{max_milli_c}\n")
+
     def netdev_stats(self, name, rx=0, tx=0):
         d = self.sys / "class" / "net" / name / "statistics"
         d.mkdir(parents=True, exist_ok=True)

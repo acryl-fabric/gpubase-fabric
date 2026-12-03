@@ -36,7 +36,7 @@ def test_probe_makes_fields_with_scope_direction_and_topology_reference(node):
         ("block_payload", "to_host", "link:0000:98:00", "GBps", "measured")
     rx = f[("netdev:ens9f0np0", "rx")]
     assert (rx.scope, rx.direction, rx.topo_ref) == ("netdev_frames", "to_host", "link:0000:17:00")
-    assert {a.status for a in avail} == {"ok"}
+    assert {a.status for a in avail if not a.target.endswith("/temperature")} == {"ok"}
 
 
 def test_rates_from_two_reads(node):
@@ -60,6 +60,7 @@ def test_missing_statistics_are_unsupported_at_start(tmp_path):
     fields, avail = LinkChannel().probe(env, tp.build(env), "always")
     assert fields == []
     assert {(a.target, a.status) for a in avail} == {("0000:98:00.0", "unsupported"),
+                                                     ("0000:98:00.0/temperature", "unsupported"),
                                                      ("netdev:ens9f0np0", "unsupported"),
                                                      ("netdev:ens9f1np1", "unsupported")}
 
@@ -116,3 +117,21 @@ def test_processing_time_that_wraps_at_32_bits_is_unwrapped(node):
     v, fail = two_reads(ch, fields, env, "link", StepClock(), wrap)
     assert v["0000:98:00.0|read_qdepth"] == pytest.approx(3.0) and not fail
 
+
+
+def test_nvme_temperature_is_read_every_5_seconds_with_its_warning_limit(node):
+    """NVMe 온도: 컨트롤러 hwmon temp1(밀리 °C → °C), 경고 온도는 dims.limit, 두 모드 모두 5초 묶음."""
+    h, env, topo = node
+    h.nvme_hwmon("0000:98:00.0", milli_c=41850)
+    ch = LinkChannel()
+    fields, avail = ch.probe(env, topo, "profile")
+    t = next(f for f in fields if f.metric == "temperature")
+    assert (t.group, t.target, t.unit, t.kind, t.calc, t.dims) == \
+        ("nvme_temp", "0000:98:00.0", "degC", "gauge", "state", {"limit": 85.85})
+    assert ch.groups("always")["nvme_temp"] == ch.groups("profile")["nvme_temp"] == 5000
+    assert not any(a.target.endswith("/temperature") for a in avail)
+
+    def hotter():
+        h.nvme_hwmon("0000:98:00.0", milli_c=72850)
+    v, fail = two_reads(ch, fields, env, "nvme_temp", StepClock(), hotter)
+    assert v["0000:98:00.0|temperature"] == pytest.approx(72.85) and not fail

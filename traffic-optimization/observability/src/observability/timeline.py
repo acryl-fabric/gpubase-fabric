@@ -105,6 +105,11 @@ def strips(topo, columns):
                                [("읽기" if c["metric"] == "read" else "쓰기", col, c["metric"] == "write") for col, c in io]))
             rq = {c["metric"]: col for col, c in _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in
                                                          ("read_iops", "write_iops", "read_qdepth", "write_qdepth"))}
+            tp = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] == "temperature")
+            if tp:               # 축의 위 끝: 경고 온도(dims.limit), 없으면 100 °C
+                col, c = tp[0]
+                charts.append(("온도 (축 = 경고 온도)" if (c.get("dims") or {}).get("limit") else "온도",
+                               (c.get("dims") or {}).get("limit") or 100, "°C", [("온도", col, False)]))
             ops = [(op, n) for op, n in (("read", "읽기"), ("write", "쓰기")) if f"{op}_qdepth" in rq and f"{op}_iops" in rq]
             if ops:          # 평균 지연 = 평균 처리 중 요청 / 초당 요청(리틀의 법칙), 요청 없는 창은 빈 값
                 charts.append(("평균 지연 (요청당)", None, "ms",

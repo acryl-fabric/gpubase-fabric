@@ -21,10 +21,18 @@
   (범위 netdev_frames). RDMA 트래픽은 대부분 여기에 잡히지 않는다(rnic 채널). 수신 = 장치 → 호스트.
 
 같은 장치의 이름공간은 합하고, 다기능 장치의 기능별 값이나 PF·VF 는 합하지 않는다.
+
+NVMe 온도(묶음 nvme_temp, 두 모드 모두 5초): 컨트롤러 hwmon 의 temp1(Composite, °C, root 불필요). 장치가 뜨거워져
+스스로 속도를 낮추는지 볼 단서다(실험에서 같은 NVMe 가 실행 도중 지연이 두 배로 오른 적이 있다). 읽을 때마다
+드라이버가 장치에 SMART 로그를 묻는 관리 명령을 보내므로 0.1초마다 읽지 않는다. 경고 온도(temp1_max)는 시작 때
+dims.limit 에 남긴다.
 """
 import re
 
 from .base import Availability, Channel, Field, Snapshot
+
+PCI_DEVICES = "/sys/bus/pci/devices"
+TEMP_MS = 5000
 
 SECTOR = 512
 GB = 1e9
@@ -53,10 +61,24 @@ class LinkChannel(Channel):
     def __init__(self):
         self.ns = []        # (블록 장치, 대상 id)
         self.nets = []      # (인터페이스, 대상 id)
+        self.temps = []     # (hwmon temp1_input 경로, 대상 id)
         self._wrap = {}     # (블록 장치, 칸) → (마지막 원본 값, 더할 값): 32비트 처리 시간 풀기
 
     def groups(self, mode):
-        return {"link": 10}
+        return {"link": 10, "nvme_temp": TEMP_MS}
+
+    def _temp_probe(self, env, d):
+        """NVMe 장치 → (temp1_input 경로, 경고 온도 °C 또는 None) 또는 (None, 이유)."""
+        for ctrl in env.listdir(f"{PCI_DEVICES}/{d['id']}/nvme") or []:
+            base = f"{PCI_DEVICES}/{d['id']}/nvme/{ctrl}"
+            for hw in [h for h in env.listdir(base) or [] if h.startswith("hwmon")]:
+                path = f"{base}/{hw}/temp1_input"
+                st, text = env.read_status(path)
+                if st == "ok" and text.lstrip("-").isdigit():
+                    warn = env.read_int(f"{base}/{hw}/temp1_max")
+                    return path, (warn / 1000 if warn and 0 < warn < 200_000 else None)
+                return None, f"{path}: {st}"
+        return None, "hwmon 없음(커널 NVMe hwmon 미지원)"
 
     def probe(self, env, topo, mode):
         fields, avail = [], []
@@ -70,6 +92,15 @@ class LinkChannel(Channel):
                     else:
                         avail.append(Availability(self.name, d["id"], "denied" if st == "denied" else "unsupported",
                                                   f"/sys/block/{ns}/stat: {st}"))
+                path, info = self._temp_probe(env, d)
+                if path:
+                    self.temps.append((path, d["id"]))
+                    fields.append(Field(self.name, "nvme_temp", d["id"], "temperature", "degC", "gauge", (f"hwmon:{path}",),
+                                        calc="state", scale=1e-3, scope="nvme_composite",
+                                        dims={"limit": info} if info else {}, source="NVMe hwmon temp1(Composite)",
+                                        verified="documented", topo_ref=d["link"]))
+                else:
+                    avail.append(Availability(self.name, f"{d['id']}/temperature", "unsupported", info))
                 if ok:
                     self.ns += [(n, d["id"]) for n in ok]
                     avail.append(Availability(self.name, d["id"], "ok"))
@@ -103,6 +134,14 @@ class LinkChannel(Channel):
     def read(self, env, group, clock):
         t0 = clock.now()
         values, fail = {}, {}
+        if group == "nvme_temp":
+            for path, target in self.temps:
+                st, text = env.read_status(path)
+                try:
+                    values[f"hwmon:{path}"] = int(text)
+                except (TypeError, ValueError):
+                    fail[target] = "denied" if st == "denied" else "error"
+            return Snapshot(t0, clock.now(), values, fail)
         for ns, target in self.ns:
             st, text = env.read_status(f"/sys/block/{ns}/stat")
             parts = text.split() if st == "ok" else []

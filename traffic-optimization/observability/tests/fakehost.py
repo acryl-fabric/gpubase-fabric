@@ -50,7 +50,8 @@ class FakeHost:
         return hid
 
     def func(self, bdf, parent, cls, vendor=0x10DE, device=0x20F1, numa=-1, gen=None, width=None,
-             cur_gen=None, cur_width=None, driver=None, net=(), rdma=(), nvme=None, physfn=None, link_layer="Ethernet"):
+             cur_gen=None, cur_width=None, driver=None, net=(), rdma=(), nvme=None, physfn=None, link_layer="Ethernet",
+             gid_ndev=None):
         d = self.paths[parent] / bdf
         d.mkdir(parents=True, exist_ok=True)
         self._write(d, **{"class": f"0x{cls:06x}", "vendor": f"0x{vendor:04x}", "device": f"0x{device:04x}",
@@ -70,6 +71,10 @@ class FakeHost:
             port = self.sys / "class" / "infiniband" / r / "ports" / "1"
             port.mkdir(parents=True, exist_ok=True)
             self._write(port, link_layer=link_layer, state="4: ACTIVE")
+            ndev = gid_ndev if gid_ndev is not None else (net[0] if net and link_layer == "Ethernet" else "")
+            if ndev:             # RoCE: GID 0 의 netdev = 그 포트의 netdev
+                (port / "gid_attrs" / "ndevs").mkdir(parents=True, exist_ok=True)
+                (port / "gid_attrs" / "ndevs" / "0").write_text(ndev + "\n")
         if nvme:
             (d / "nvme" / nvme / f"{nvme}n1").mkdir(parents=True, exist_ok=True)
         if physfn:

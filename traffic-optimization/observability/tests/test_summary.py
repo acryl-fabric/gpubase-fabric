@@ -94,6 +94,17 @@ def test_nic_bytes_use_the_ethernet_line_when_it_is_the_smaller_cap():
     assert (u["x"]["basis"], u["x"]["cap_GBps"], u["x"]["mean_pct"]) == ("pcie", 3.9, 50)
 
 
+def test_rdma_port_line_follows_the_port_netdev_not_the_first_on_the_function():
+    nets = [{"id": "netdev:rep0", "function": "0000:17:00.0", "line_GBps": 1.25},
+            {"id": "netdev:e0", "function": "0000:17:00.0", "line_GBps": 25.0}]
+    topo = {"netdevs": nets, "rdma_ports": [{"id": "rdma:m0/1", "function": "0000:17:00.0", "netdev": "netdev:e0"},
+                                            {"id": "rdma:m1/1", "function": "0000:17:00.0", "netdev": None},
+                                            {"id": "rdma:old/1", "function": "0000:17:00.0"}]}
+    assert sm.line_GBps(topo, "rdma:m0/1") == 25.0
+    assert sm.line_GBps(topo, "rdma:m1/1") is None          # 토폴로지가 모른다고 적음
+    assert sm.line_GBps(topo, "rdma:old/1") is None         # 옛 토폴로지: 기능에 netdev 가 둘이면 모름
+
+
 def test_task_values_give_ipc_cpu_seconds_and_memory_requests():
     stats = {"task__task__cpu_cores_cores": {"mean": 4.0, "observed_fraction": 1.0},
              "task__task__instructions_G_per_s": {"mean": 6.0}, "task__task__cycles_G_per_s": {"mean": 12.0},

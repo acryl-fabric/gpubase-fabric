@@ -58,6 +58,8 @@ def test_dev_node_devices_and_kinds(node):
         "0000:31:00.0": "gpu", "0000:4b:00.0": "gpu", "0000:98:00.0": "nvme"}
     assert devs["0000:17:00.0"]["netdevs"] == ["netdev:ens9f0np0"]
     assert devs["0000:17:00.0"]["rdma_ports"] == ["rdma:mlx5_0/1"] and devs["0000:17:00.0"]["rdma"]
+    port = {p["id"]: p for p in node["rdma_ports"]}["rdma:mlx5_0/1"]
+    assert (port["netdev"], port["netdev_source"]) == ("netdev:ens9f0np0", "gid_attrs")
     assert devs["0000:98:00.0"]["block_devices"] == ["nvme0n1"]
     assert devs["0000:31:00.0"]["driver"] == "nvidia"
     assert devs["0000:98:00.0"]["numa"] == "numa:1"
@@ -273,3 +275,19 @@ def test_netdevs_carry_their_negotiated_ethernet_speed(tmp_path):
     assert (nets["netdev:ens9f0np0"]["speed_Mbps"], nets["netdev:ens9f0np0"]["line_GBps"]) == (200000, 25.0)
     assert nets["netdev:ens9f1np1"]["line_GBps"] is None
 
+
+
+def test_rdma_port_netdev_comes_from_gid_0_and_is_unknown_when_ambiguous(tmp_path):
+    """포트의 netdev: GID 0 의 netdev. 없으면 같은 기능의 netdev 가 하나뿐인 이더넷 포트만, 여럿이면 모름."""
+    h = FakeHost(tmp_path)
+    hb = h.host_bridge(0, 0x16)
+    h.bridge("0000:16:02.0", hb)
+    # 기능 하나에 netdev 둘(대표 netdev + 포트 netdev): GID 0 이 가리키는 쪽
+    h.nic("0000:17:00.0", "0000:16:02.0", net=("rep0", "ens9f0np0"), rdma=("mlx5_0",), gid_ndev="ens9f0np0")
+    # netdev 둘, GID 를 못 읽음 → 모름
+    h.nic("0000:17:00.1", "0000:16:02.0", net=("rep1", "ens9f1np1"), rdma=("mlx5_1",), gid_ndev="")
+    # netdev 하나, GID 를 못 읽음 → 그 하나
+    h.nic("0000:18:00.0", "0000:16:02.0", net=("ens10np0",), rdma=("mlx5_2",), gid_ndev="")
+    ports = {p["id"]: (p["netdev"], p["netdev_source"]) for p in build(h)["rdma_ports"]}
+    assert ports == {"rdma:mlx5_0/1": ("netdev:ens9f0np0", "gid_attrs"), "rdma:mlx5_1/1": (None, None),
+                     "rdma:mlx5_2/1": ("netdev:ens10np0", "only_netdev")}

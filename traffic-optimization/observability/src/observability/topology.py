@@ -187,15 +187,28 @@ def _net_speed(env, name):
             "line_GBps": round(mbps / 8000, 3) if mbps and mbps > 0 else None}
 
 
+def _port_netdev(env, dev, port, link_layer, netdevs):
+    """RDMA 포트 → 그 포트의 netdev 와 출처. RoCE 포트는 GID 0 의 netdev(gid_attrs/ndevs/0)가 그 포트의 것이다.
+    그것을 못 읽으면 같은 PCI 기능의 netdev 가 하나뿐인 이더넷 포트만 그것으로 한다. 여럿이거나 InfiniBand 면 모른다
+    (None): 다중 포트·대표 netdev 가 있는 기능에서 첫 netdev 를 고르면 다른 포트의 회선을 분모로 쓴다."""
+    name = env.read(f"{SYS_IB}/{dev}/ports/{port}/gid_attrs/ndevs/0")
+    if name:
+        return f"netdev:{name}", "gid_attrs"
+    if link_layer == "Ethernet" and len(netdevs) == 1:
+        return f"netdev:{netdevs[0]}", "only_netdev"
+    return None, None
+
+
 def _refs(env, bdf):
     base = f"{PCI_DEVICES}/{bdf}"
     netdevs = env.listdir(f"{base}/net") or []
     rdma_ports = []
     for dev in env.listdir(f"{base}/infiniband") or []:
         for port in env.listdir(f"{SYS_IB}/{dev}/ports") or []:
+            ll = env.read(f"{SYS_IB}/{dev}/ports/{port}/link_layer")
+            nd, src = _port_netdev(env, dev, port, ll, netdevs)
             rdma_ports.append({"id": f"rdma:{dev}/{port}", "device": dev, "port": int(port) if port.isdigit() else port,
-                               "link_layer": env.read(f"{SYS_IB}/{dev}/ports/{port}/link_layer"),
-                               "function": bdf})
+                               "link_layer": ll, "function": bdf, "netdev": nd, "netdev_source": src})
     block = []
     for ctrl in env.listdir(f"{base}/nvme") or []:
         for ns in env.listdir(f"{base}/nvme/{ctrl}") or []:

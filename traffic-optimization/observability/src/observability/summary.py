@@ -164,14 +164,18 @@ def utilization(topo, columns, stats):
 
 
 def line_GBps(topo, target):
-    """netdev 또는 RDMA 포트 대상의 이더넷 회선 속도(GB/s). RDMA 포트는 같은 PCI 기능의 netdev 로 찾는다."""
+    """netdev 또는 RDMA 포트 대상의 이더넷 회선 속도(GB/s). RDMA 포트는 토폴로지가 적은 그 포트의 netdev 로
+    찾는다(None 이면 모른다). 포트의 netdev 를 적지 않은 옛 토폴로지는 같은 PCI 기능의 netdev 가 하나뿐일 때만."""
     nets = {n["id"]: n for n in topo.get("netdevs") or []}
     if target in nets:
         return nets[target].get("line_GBps")
     port = next((r for r in topo.get("rdma_ports") or [] if r.get("id") == target), None)
-    if port:
-        return next((n.get("line_GBps") for n in nets.values() if n.get("function") == port.get("function")), None)
-    return None
+    if not port:
+        return None
+    if "netdev" in port:
+        return (nets.get(port["netdev"]) or {}).get("line_GBps")
+    same = [n for n in nets.values() if n.get("function") == port.get("function")]
+    return same[0].get("line_GBps") if len(same) == 1 else None
 
 
 def task_derived(stats, span_s):

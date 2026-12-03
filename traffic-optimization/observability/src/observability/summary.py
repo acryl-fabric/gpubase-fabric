@@ -89,10 +89,10 @@ def column_stats(rows, c, a, b):
     cover = sum(min(e, b) - max(s, a) for s, e, _, _ in vals) / 1000
     out["observed_fraction"] = _r(cover / span) if span > 0 else None
     if not vals:
-        out.update(dict.fromkeys(("mean", "max", "p50", "p95") if kind in ("rate", "ratio") else
+        out.update(dict.fromkeys(("mean", "max", "p50", "p95") if kind in ("rate", "ratio", "gauge") else
                                  ("sum", "per_s") if kind == "increment" else ("first", "last", "changes")))
         return out
-    if kind in ("rate", "ratio"):
+    if kind in ("rate", "ratio", "gauge"):
         w = sum((min(e, b) - max(s, a)) for s, e, _, _ in vals)
         full = sorted(v for _, _, v, f in vals if f) or sorted(v for _, _, v, _ in vals)
         out.update(mean=_r(sum(v * (min(e, b) - max(s, a)) for s, e, v, _ in vals) / w) if w else None,

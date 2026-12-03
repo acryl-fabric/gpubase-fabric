@@ -77,7 +77,7 @@ def topo_env(tmp_path):
     return make
 
 
-def test_probe_fields_by_mode(topo_env):
+def test_probe_keeps_the_fields_dcgm_returns(topo_env):
     env, topo = topo_env({"discovery": DISCOVERY, "dmon": DMON2})
     ch = g.GpuChannel()
     fields, avail = ch.probe(env, topo, "always")
@@ -85,37 +85,52 @@ def test_probe_fields_by_mode(topo_env):
         (t, m) for t in ("0000:31:00.0", "0000:4b:00.0") for m in ("pcie_to_host", "pcie_to_host_n", "pcie_from_host",
                                                                    "pcie_from_host_n")}
     f = next(x for x in fields if x.metric == "pcie_to_host" and x.target == "0000:31:00.0")
-    assert (f.scope, f.direction, f.scale, f.topo_ref, f.verified) == \
-        ("pcie_tlp_with_headers", "to_host", 1e-9, "link:0000:31:00", "measured")
+    assert (f.scope, f.direction, f.scale, f.topo_ref, f.verified, f.kind) == \
+        ("pcie_tlp_with_headers", "to_host", 1e-9, "link:0000:31:00", "measured", "rate")
+    assert "limit" not in f.dims
     n = next(x for x in fields if x.metric == "pcie_to_host_n")
     assert (n.role, n.quality_of) == ("quality", "pcie_to_host")
-    assert ch._cmd(500) == ["dcgmi", "dmon", "-e", "1009,1010", "-d", "500"]
+    assert ch._cmd(500) == ["dcgmi", "dmon", "-e", "1009,1010,1001,1002,1003,1004,1005,150,155,100,101,252", "-d", "500"]
+    assert ("0000:31:00.0", "unsupported", "sm_active") in {(a.target, a.status, a.metric) for a in avail}
 
 
-# 두 번째 시험 노드(RTX A6000, 쉬는 중)의 실제 `dcgmi dmon -e 1001,1002,1003,1004,1005,1009,1010` 출력
-DMON_PROFILE = ("#Entity   GRACT        SMACT        SMOCC        TENSO        DRAMA        PCITX                       PCIRX\n"
-                "ID\n"
-                "GPU 0     0.000        0.000        0.000        0.000        0.000        72186836                    39631988\n"
-                "GPU 0     0.000        0.000        0.000        0.000        0.000        483323                      269643\n"
-                "GPU 0     0.000        0.000        0.000        0.000        0.000        471161                      276110\n")
+# 두 번째 시험 노드(RTX A6000, 쉬는 중)에서 시작 확인 명령 그대로의 실제 출력(한도 필드 250·164·113·114 포함)
+DMON_ALL = ("#Entity   PCITX                       PCIRX                       GRACT        SMACT        SMOCC        "
+            "TENSO        DRAMA        TMPTR        POWER             SMCLK        MMCLK        FBUSD             FBTTL"
+            "             EPLMT             SMMAX        MMMAX\n"
+            "ID                                                                                                        "
+            "                          C            W                                                                  "
+            "             W\n"
+            "GPU 0     72276350                    41098317                    0.000        0.000        0.000        "
+            "0.000        0.000        31           18.048            210          405          0                 49140"
+            "             300.000           2100         8001\n"
+            "GPU 0     3116944                     1773172                     0.000        0.000        0.000        "
+            "0.000        0.000        31           18.048            210          405          0                 49140"
+            "             300.000           2100         8001\n")
 
 
-def test_profile_mode_adds_gpu_activity_ratios(topo_env):
+@pytest.mark.parametrize("mode", ["always", "profile"])
+def test_both_modes_collect_activity_and_device_state_with_limits(topo_env, mode):
     disc = DISCOVERY.replace("00000000:4B:00.0", "00000000:CA:00.0")
-    env, topo = topo_env({"discovery": disc, "dmon": DMON_PROFILE})
+    env, topo = topo_env({"discovery": disc, "dmon": DMON_ALL})
     ch = g.GpuChannel()
-    fields, avail = ch.probe(env, topo, "profile")
+    fields, avail = ch.probe(env, topo, mode)
     gpu0 = {f.metric: f for f in fields if f.target == "0000:31:00.0" and f.role == "value"}
     assert set(gpu0) == {"pcie_to_host", "pcie_from_host", "gr_engine_active", "sm_active", "sm_occupancy",
-                         "tensor_active", "dram_active"}
+                         "tensor_active", "dram_active", "temperature", "power", "sm_clock", "mem_clock", "mem_used"}
     assert (gpu0["sm_active"].unit, gpu0["sm_active"].kind, gpu0["sm_active"].scale) == ("ratio", "ratio", 1.0)
-    assert ch.fids[:7] == [1009, 1010, 1001, 1002, 1003, 1004, 1005]
+    assert {gpu0[m].kind for m in ("temperature", "power", "sm_clock", "mem_clock", "mem_used")} == {"gauge"}
+    assert gpu0["mem_used"].dims["limit"] == pytest.approx(49140 / 1024) and gpu0["power"].dims["limit"] == 300
+    assert (gpu0["sm_clock"].dims["limit"], gpu0["mem_clock"].dims["limit"]) == (2100, 8001)
+    assert "limit" not in gpu0["temperature"].dims and gpu0["temperature"].unit == "degC"
+    assert not any(f.metric in ("mem_total", "power_limit") for f in fields)       # 한도는 열이 아니다
     p = g.DmonParser(ch.fids)
-    rows = [r for r in (p.feed(l) for l in DMON_PROFILE.splitlines()) if r]
-    assert rows[1] == (0, {1001: 0.0, 1002: 0.0, 1003: 0.0, 1004: 0.0, 1005: 0.0, 1009: 483323.0, 1010: 269643.0})
+    rows = [r for r in (p.feed(l) for l in DMON_ALL.splitlines()) if r]
+    assert rows[1] == (0, {1009: 3116944.0, 1010: 1773172.0, 1001: 0.0, 1002: 0.0, 1003: 0.0, 1004: 0.0, 1005: 0.0,
+                           150: 31.0, 155: 18.048, 100: 210.0, 101: 405.0, 252: 0.0})
 
 
-def test_profile_adds_memory_activity_and_na_fields_are_unsupported(topo_env):
+def test_na_fields_are_unsupported_and_no_nvlink_without_active_links(topo_env):
     env, topo = topo_env({"discovery": DISCOVERY, "dmon": DMON5})
     fields, avail = g.GpuChannel().probe(env, topo, "profile")
     gpu1 = {f.metric for f in fields if f.target == "0000:4b:00.0" and f.role == "value"}
@@ -137,7 +152,7 @@ def test_unmapped_gpu_is_recorded_without_a_topology_reference(topo_env):
     fields, avail = g.GpuChannel().probe(env, topo, "always")
     assert "gpu-dcgm:1" in {f.target for f in fields}
     assert next(f for f in fields if f.target == "gpu-dcgm:1").topo_ref is None
-    assert "unmapped" in next(a.reason for a in avail if a.target == "gpu-dcgm:1")
+    assert "unmapped" in next(a.reason for a in avail if a.target == "gpu-dcgm:1" and a.metric is None)
 
 
 # --------------------------------------------------------------------------- 스트림

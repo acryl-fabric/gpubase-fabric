@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 AVAILABILITY = ("ok", "disabled", "unsupported", "denied", "timeout", "error")
 ROW_STATUS = ("ok", "skip", "partial", "timeout", "error", "reset")
 CALC = ("rate", "increment", "state")
-KIND = ("rate", "increment", "state", "ratio")
+KIND = ("rate", "increment", "state", "ratio", "gauge")
 VERIFIED = ("measured", "documented", "unverified")
 
 
@@ -36,7 +36,7 @@ class Field:
     target: str               # 대상 id (topology.py 의 id 형식)
     metric: str               # 차원을 포함한 지표 이름 (예: to_host, rx_prio3_pause)
     unit: str                 # GBps, per_s, count, pct, ratio, gts, lanes …
-    kind: str                 # rate | increment | state | ratio
+    kind: str                 # rate | increment | state | ratio | gauge(온도·전력처럼 창 안 평균을 내는 수준값)
     keys: tuple               # 스냅샷에서 이 필드를 만드는 원본 키들
     calc: str = "rate"        # rate | increment | state
     scale: float = 1.0        # (차분 합 × scale) / 경과초, 또는 차분 합 × scale, 또는 값 × scale

@@ -119,6 +119,21 @@ def test_increments_are_drawn_per_second_of_their_own_window():
     assert "평균 10 · p95 10 · 최대 10" in svg                               # 5초에 50번 = 초당 10
 
 
+def test_gpu_device_state_is_drawn_against_its_limit():
+    def col(name, metric, unit, dims):
+        return {"col": name, "role": "value", "kind": "gauge", "group": "gpu", "channel": "gpu", "target": "0000:ca:00.0",
+                "metric": metric, "unit": unit, "dims": dims}
+    cols = [col("m", "mem_used", "GiB", {"limit": 48.0}), col("p", "power", "W", {"limit": 300.0}),
+            col("c", "sm_clock", "MHz", {}), col("t", "temperature", "degC", {})]
+    topo = {"devices": [{"id": "0000:ca:00.0", "kind": "gpu", "physfn": None, "link": None}], "links": []}
+    charts = timeline.strips(topo, cols)[0][3]
+    assert [(t, y, u) for t, y, u, _ in charts] == [("메모리 사용량 (축 = 전체)", 48.0, "GiB"), ("전력 (축 = 한도)", 300.0, "W"),
+                                                    ("SM 클럭", None, "MHz"), ("온도", 100, "°C")]
+    rows = [{"tick_ms": "1000", "win.gpu.start_ms": "0", "win.gpu.end_ms": "1000", "m": "12", "p": "150", "c": "1800", "t": "61"}]
+    svg = timeline.timeline_svg(topo, cols, rows)
+    assert "48 GiB" in svg and "300 W" in svg and "평균 61" in svg
+
+
 def test_no_rows_yet():
     assert "아직 수집된 줄이 없다" in timeline.timeline_svg({"devices": [], "links": []}, [], [])
 

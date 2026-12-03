@@ -80,6 +80,15 @@ def strips(topo, columns):
             names = (("sm_active", "SM 활동"), ("sm_occupancy", "SM 점유"), ("tensor_active", "텐서"), ("dram_active", "메모리"))
             if act:
                 charts.append(("GPU 안쪽 활동", 1.0, "비율", [(n, act[m], m != "sm_active") for m, n in names if m in act]))
+            st = {c["metric"]: (col, c) for col, c in _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in
+                                                              ("mem_used", "power", "sm_clock", "temperature"))}
+            for m, title, unit, top in (("mem_used", "메모리 사용량 (축 = 전체)", "GiB", None),
+                                        ("power", "전력 (축 = 한도)", "W", None), ("sm_clock", "SM 클럭 (축 = 최대)", "MHz", None),
+                                        ("temperature", "온도", "°C", 100)):
+                if m in st:          # 축의 위 끝: 시작 때 DCGM 에서 읽은 한도(dims.limit), 없으면 자동
+                    col, c = st[m]
+                    lim = (c.get("dims") or {}).get("limit")
+                    charts.append((title if lim else title.split(" (")[0], lim or top, unit, [(title.split(" (")[0], col, False)]))
         elif d["kind"] == "nvme":
             io = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in ("read", "write"))
             if io:

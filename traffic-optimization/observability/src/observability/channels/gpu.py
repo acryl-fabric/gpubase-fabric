@@ -10,11 +10,19 @@
 대응: DCGM GPU 번호 → PCI 주소는 `dcgmi discovery -l` 로 맺는다(nvidia-smi 번호와 같다고 가정하지 않는다).
 대응이 안 된 GPU 는 대상 gpu-dcgm:<번호> 로 기록한다.
 
-필드: 1009 PCITX(장치→호스트), 1010 PCIRX(호스트→장치)는 PCIe 헤더까지 센 B/s. 프로파일 모드는 GPU 안쪽
-활동 비율(0~1)을 더한다: 1001 GRACT(그래픽·연산 엔진이 일한 시간), 1002 SMACT(SM 이 일한 비율), 1003 SMOCC
-(SM 에 올라간 워프 비율), 1004 TENSO(텐서 코어), 1005 DRAMA(GPU 메모리). 한 GPU 를 여러 작업이 나눠 쓸 때의
-간섭은 PCIe 가 아니라 여기에 나타난다. 활성 NVLink 가 있는 GPU 가 있으면 1011·1012(NVLink 송수신 B/s)도 더한다.
-이 필드들은 DCGM 프로파일링 묶음이 서로 달라 함께 모을 수 있다(RTX A6000 에서 확인).
+필드(상시·프로파일 같음)
+- 1009 PCITX(장치→호스트), 1010 PCIRX(호스트→장치): PCIe 헤더까지 센 B/s.
+- GPU 안쪽 활동 비율(0~1): 1001 GRACT(그래픽·연산 엔진이 일한 시간), 1002 SMACT(SM 이 일한 비율), 1003 SMOCC
+  (SM 에 올라간 워프 비율), 1004 TENSO(텐서 코어), 1005 DRAMA(GPU 메모리). 한 GPU 를 여러 작업이 나눠 쓸 때의
+  간섭은 PCIe 가 아니라 여기에 나타난다.
+- 장치 상태(gauge, 창 안 샘플 평균): 150 TMPTR(온도 °C), 155 POWER(전력 W), 100 SMCLK·101 MMCLK(SM·메모리 클럭
+  MHz), 252 FBUSD(GPU 메모리 사용량, MiB → GiB).
+- 활성 NVLink 가 있는 GPU 가 있으면 1011·1012(NVLink 송수신 B/s).
+1001~1012 는 DCGM 프로파일링 필드다. 서로 다른 묶음이라 함께 모을 수 있다(RTX A6000 에서 확인). 다른 프로파일러
+(Nsight Compute 등)와 GPU 성능 카운터를 다툴 수 있는데, 이것은 PCIe 필드만 모으던 때도 같았다.
+
+한도(시작 때 한 번): 250 FBTTL(메모리 전체), 164 EPLMT(적용 중인 전력 한도), 113 SMMAX·114 MMMAX(최대 클럭)를
+읽어 해당 열의 dims.limit 에 남긴다(페이지 축의 위 끝). 못 읽으면 남기지 않는다.
 
 스트림
 - stdout·stderr 를 각각의 스레드가 끝까지 읽는다. 샘플 시각은 도착 시각(단조 시계)이다. DCGM 이 실제로 센
@@ -44,8 +52,19 @@ FIELDS = {  # 필드 id: (dmon 머리줄 이름, 지표, 방향, 단위, 배율,
     1002: ("SMACT", "sm_active", None, "ratio", 1.0, None),
     1003: ("SMOCC", "sm_occupancy", None, "ratio", 1.0, None),
     1004: ("TENSO", "tensor_active", None, "ratio", 1.0, None),
+    150: ("TMPTR", "temperature", None, "degC", 1.0, None),
+    155: ("POWER", "power", None, "W", 1.0, None),
+    100: ("SMCLK", "sm_clock", None, "MHz", 1.0, None),
+    101: ("MMCLK", "mem_clock", None, "MHz", 1.0, None),
+    252: ("FBUSD", "mem_used", None, "GiB", 1 / 1024, None),
 }
-PROFILE_ACTIVITY = (1001, 1002, 1003, 1004, 1005)
+ACTIVITY = (1001, 1002, 1003, 1004, 1005)
+DEVICE_STATE = (150, 155, 100, 101, 252)
+# 시작 때 한 번 읽는 한도: 필드 id → (dmon 머리줄 이름, 한도를 붙일 필드, 배율)
+LIMITS = {250: ("FBTTL", 252, 1 / 1024), 164: ("EPLMT", 155, 1.0), 113: ("SMMAX", 100, 1.0), 114: ("MMMAX", 101, 1.0)}
+HEADER = {**{f: v[0] for f, v in FIELDS.items()}, **{f: v[0] for f, v in LIMITS.items()}}
+# 시험 노드에서 다른 도구와 대조한 필드(PCIe: 페이로드 대비, 장치 상태: nvidia-smi 와 같은 값)
+MEASURED = {1009, 1010, 150, 155, 100, 101, 252}
 PROBE_TIMEOUT = 10.0
 MAX_FAILURES = 3
 
@@ -67,7 +86,7 @@ class DmonParser:
     """dmon 출력 한 줄씩 → (GPU 번호, {필드 id: 값 또는 None}) 또는 None."""
 
     def __init__(self, fids):
-        self.by_name = {FIELDS[f][0]: f for f in fids}
+        self.by_name = {HEADER[f]: f for f in fids}
         self.cols = None
 
     def feed(self, line):
@@ -112,8 +131,8 @@ class GpuChannel(Channel):
     def groups(self, mode):
         return {"gpu": 100}
 
-    def _cmd(self, ms, count=None):
-        cmd = ["dcgmi", "dmon", "-e", ",".join(str(f) for f in self.fids), "-d", str(ms)]
+    def _cmd(self, ms, count=None, extra=()):
+        cmd = ["dcgmi", "dmon", "-e", ",".join(str(f) for f in [*self.fids, *extra]), "-d", str(ms)]
         return cmd + (["-c", str(count)] if count else [])
 
     # ------------------------------------------------------------------ 시작 전 확인
@@ -134,17 +153,20 @@ class GpuChannel(Channel):
             self.targets[gid] = b if b in known else f"gpu-dcgm:{gid}"
         links = {d["id"]: d["link"] for d in gpus}
         nvlink = any((d.get("gpu") or {}).get("nvlink_active") for d in gpus)
-        self.fids = [1009, 1010] + (list(PROFILE_ACTIVITY) if mode == "profile" else []) + \
-            ([1011, 1012] if mode == "profile" and nvlink else [])
-        r = env.run(self._cmd(100, count=4), PROBE_TIMEOUT)
-        seen = {}
+        self.fids = [1009, 1010, *ACTIVITY, *DEVICE_STATE] + ([1011, 1012] if nvlink else [])
+        r = env.run(self._cmd(100, count=4, extra=list(LIMITS)), PROBE_TIMEOUT)
+        seen, limit = {}, {}
         if r.status == "ok":
-            parser = DmonParser(self.fids)
+            parser = DmonParser(self.fids + list(LIMITS))
             for line in r.stdout.splitlines():
                 row = parser.feed(line)
                 if row:
                     gid, vals = row
                     for fid, v in vals.items():
+                        if fid in LIMITS:
+                            if v is not None and v > 0:
+                                limit[(gid, LIMITS[fid][1])] = v * LIMITS[fid][2]
+                            continue
                         seen[(gid, fid)] = seen.get((gid, fid), False) or v is not None
         fields, avail = [], []
         for gid, target in sorted(self.targets.items()):
@@ -159,10 +181,14 @@ class GpuChannel(Channel):
                 ok_any = True
                 self.want[(gid, fid)] = target
                 ref = links.get(target)
-                fields.append(Field(self.name, "gpu", target, metric, unit, "ratio" if unit == "ratio" else "rate",
+                kind = "ratio" if unit == "ratio" else "rate" if unit == "GBps" else "gauge"
+                dims = {"dcgm_gpu": gid, "dcgm_ms": self.dcgm_ms}
+                if (gid, fid) in limit:
+                    dims["limit"] = limit[(gid, fid)]
+                fields.append(Field(self.name, "gpu", target, metric, unit, kind,
                                     (f"{gid}:{fid}:mean",), calc="state", scale=scale, scope=scope, direction=direction,
-                                    source=f"DCGM {fid} {hdr}", verified="measured" if fid in (1009, 1010) else "documented",
-                                    dims={"dcgm_gpu": gid, "dcgm_ms": self.dcgm_ms}, topo_ref=ref))
+                                    source=f"DCGM {fid} {hdr}", verified="measured" if fid in MEASURED else "documented",
+                                    dims=dims, topo_ref=ref))
                 fields.append(Field(self.name, "gpu", target, f"{metric}_n", "count", "state", (f"{gid}:{fid}:n",),
                                     calc="state", source="창 안 샘플 줄 수", role="quality", quality_of=metric,
                                     dims={"dcgm_gpu": gid}, topo_ref=ref))

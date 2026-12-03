@@ -36,7 +36,8 @@
 - run.json 의 clock.wall_minus_series_ms: 쓸 때의 벽시계 − 행 시각(단조 시계 기준). 표시는 벽시계로 적으므로
   NTP 가 벽시계를 옮겼으면 이만큼 어긋난다.
 - `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
-  종료 코드는 run.json 의 task 에. 수집이 먼저 끝나면(SIGTERM, Ctrl-C) 작업을 끝낸다.
+  종료 코드는 run.json 의 task 에. 수집이 먼저 끝나면(SIGTERM, Ctrl-C) 작업을 끝낸다. 작업이 쓸 수 있었던
+  CPU·메모리 노드(스레드 친화성 합집합, cgroup 제한)는 task.placement 에(placement.py).
 """
 import csv
 import io
@@ -65,6 +66,7 @@ from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
 from . import marks
 from . import page
 from . import summary
+from .placement import PlacementSampler
 from .run import ColumnSet, dumps, prepare_out_file, write_atomic
 from .store import RowStore
 from .task import Task
@@ -221,7 +223,9 @@ class Collector:
             "groups": {g: {"channel": v["channel"].name, "period_ms": v["period_ms"]} for g, v in self.groups.items()},
             "availability": self.availability, "columns": self.columns.dictionary(),
             "events_dropped": getattr(getattr(self, "events", None), "dropped", {}),
-            **({"task": self.task.as_dict(), "pre_s": self.pre_s, "post_s": self.post_s} if self.task is not None else {}),
+            **({"task": {**self.task.as_dict(),
+                         **({"placement": self.placement.as_dict()} if getattr(self, "placement", None) else {})},
+                "pre_s": self.pre_s, "post_s": self.post_s} if self.task is not None else {}),
             **({"marks": {"file": marks.FILE, "env": marks.ENV, "bad_lines": self.marks.bad,
                           "segments_only_storage": self.task is not None}}
                if getattr(self, "marks", None) is not None else {}),
@@ -343,6 +347,9 @@ class Collector:
             self.events.add(tick_ms, "task_start" if ok else "task_exec_failed", **({} if ok else {"error": t.error}))
             if getattr(self, "store", None) is not None:
                 self.store.base_end_ms = tick_ms      # 이 틱의 줄까지가 작업 전 기준 구간
+            if ok:                                     # 작업이 실제로 쓸 수 있는 CPU·메모리 노드(느린 주기)
+                self.placement = PlacementSampler(self.env, t.pid)
+                self.placement.start()
             if self.out is not None:
                 self.write_run_json()
         if end_at is None and t.status != "pending" and t.done:
@@ -439,6 +446,8 @@ class Collector:
                 fn()
             except Exception as e:
                 errors.append(e)
+        if getattr(self, "placement", None) is not None:
+            step(self.placement.stop)
         if getattr(self, "store", None):
             step(self.store.close)
         if getattr(self, "marks", None) is not None:

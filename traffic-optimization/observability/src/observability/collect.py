@@ -13,6 +13,7 @@
   topology.json  gpubase-fabric.topology/v1alpha1
   series.csv     한 줄 = 한 틱. 고정 열, 묶음별 창·상태·실패 열, 값 열
   events.jsonl   사람이 읽는 실패·복구 기록(상한 있음, 계약 밖)
+  marks.csv      (명령을 감쌀 때) 작업이 PROF_MARK 로 남기는 구간 표시(marks.py)
 
 규칙
 - 틱은 UTC 간격 배수(clock.TickGrid). 첫 틱은 기준 스냅샷만 읽고 줄을 쓰지 않는다.
@@ -51,6 +52,7 @@ from .channels.pause import PauseChannel
 from .channels.rnic import RnicChannel
 from .channels.task import TaskChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
+from . import marks
 from . import page
 from . import summary
 from .run import ColumnSet, dumps, prepare_out_file, write_atomic
@@ -144,6 +146,13 @@ class Collector:
             claim(self.out)
             self.claimed = True
         env = self.env
+        self.marks = None
+        if self.task is not None and self.out is not None:   # 작업이 구간 표시를 남길 파일(머리줄만)
+            mp = os.path.abspath(os.path.join(self.out, marks.FILE))
+            with open(mp, "w", encoding="utf-8") as f:
+                f.write(marks.HEADER)
+            self.marks = marks.Reader(mp)
+            self.task.env[marks.ENV] = mp
         if self.task is not None:
             self.task.spawn()          # 작업 카운터를 붙일 수 있게 pid 를 먼저 정한다(신호 전까지 실행하지 않는다)
         self.topo = tp.build(env, node=self.node)
@@ -195,6 +204,8 @@ class Collector:
             "availability": self.availability, "columns": self.columns.dictionary(),
             "events_dropped": getattr(getattr(self, "events", None), "dropped", {}),
             **({"task": self.task.as_dict(), "pre_s": self.pre_s, "post_s": self.post_s} if self.task is not None else {}),
+            **({"marks": {"file": marks.FILE, "env": marks.ENV, "bad_lines": self.marks.bad}}
+               if getattr(self, "marks", None) is not None else {}),
         }
 
     def write_run_json(self, ended_ms=None):
@@ -315,7 +326,8 @@ class Collector:
         """프로파일(또는 작업을 감싼) 실행이 끝날 때 summary.json(실행 전체 + 작업 구간)."""
         run = self.run_doc(ended_ms)
         rows = page.tail_rows(os.path.join(self.out, "series.csv"))
-        doc = summary.build(run, self.topo, rows, summary.default_intervals(run, rows))
+        segs, points = summary.marks_of(run, self.out)
+        doc = summary.build(run, self.topo, rows, summary.intervals_for(run, rows, segs), segs, points)
         write_atomic(os.path.join(self.out, "summary.json"), dumps(doc))
 
     def _now_ms(self):
@@ -401,6 +413,8 @@ class Collector:
                 errors.append(e)
         if getattr(self, "csv_f", None):
             step(self.csv_f.close)
+        if getattr(self, "marks", None) is not None:
+            step(self.marks.new)              # 끝에 덧붙은 줄까지 읽어 깨진 줄 수를 맞춘다
         if getattr(self, "events", None):
             step(lambda: self._reap(wait_s=PAGE_WAIT_S))
         if getattr(self, "columns", None) is not None:

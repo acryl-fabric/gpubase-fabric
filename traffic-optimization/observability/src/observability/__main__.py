@@ -150,14 +150,26 @@ def parser():
     p.set_defaults(func=_page)
 
     s = sub.add_parser("summarize", help="구간 요약", description="실행 폴더의 열마다 구간 통계를 summary.json 으로 쓴다. "
-                       "기본 구간은 실행 전체와(명령을 감쌌으면) 작업 구간")
+                       "기본 구간은 실행 전체와(명령을 감쌌으면) 작업 구간. 작업이 구간 표시(PROF_MARK)를 남겼으면 작업 구간 대신 표시한 구간마다")
     s.add_argument("run", metavar="DIR", help="collect 의 실행 폴더")
     s.add_argument("--from", dest="from_", metavar="T", help="구간 시작(UTC epoch ms 또는 ISO, 예: 2026-12-02T10:00:00Z)")
     s.add_argument("--to", metavar="T", help="구간 끝(포함하지 않음)")
     s.add_argument("--marks", metavar="CSV", help="name,start,end 줄마다 구간 하나")
     s.add_argument("--out", metavar="FILE", help="쓸 파일(기본 DIR/summary.json, '-' 이면 표준 출력)")
     s.set_defaults(func=_summarize)
+
+    m = sub.add_parser("mark", help="구간 표시 남기기", description="감싼 작업 안에서 구간 표시를 남긴다(환경 변수 PROF_MARK 의 "
+                       "파일에 한 줄). 감싸지 않고 돌리면 아무것도 하지 않는다")
+    m.add_argument("kind", choices=("start", "end", "mark"), help="start·end = 구간의 시작·끝(같은 이름끼리 짝), mark = 한 시점")
+    m.add_argument("name", help="이름(쉼표·따옴표 없이)")
+    m.add_argument("--file", metavar="FILE", help="표시 파일(기본 $PROF_MARK)")
+    m.set_defaults(func=_mark)
     return ap
+
+
+def _mark(args, env=None):
+    from .marks import cmd_mark
+    return cmd_mark(args)
 
 
 def _summarize(args, env=None):

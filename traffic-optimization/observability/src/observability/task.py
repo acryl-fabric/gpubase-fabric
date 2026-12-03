@@ -26,8 +26,9 @@ SUPERVISOR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_task.py"
 
 
 class Task:
-    def __init__(self, argv, clock, redact=False):
+    def __init__(self, argv, clock, redact=False, env=None):
         self.argv, self.clock, self.redact = list(argv), clock, redact
+        self.env = dict(env or {})      # 작업에 더 넘길 환경 변수(예: PROF_MARK)
         self.proc = None
         self.status = "pending"         # pending → running → finished | exec_failed | killed
         self.start_mono = self.end_mono = None
@@ -44,7 +45,7 @@ class Task:
         self._st_r, st_w = os.pipe()
         try:
             self.proc = subprocess.Popen([sys.executable, "-I", "-S", SUPERVISOR, str(go_r), str(st_w), "--", *self.argv],
-                                         pass_fds=(go_r, st_w))
+                                         pass_fds=(go_r, st_w), env={**os.environ, **self.env} if self.env else None)
         finally:
             os.close(go_r)
             os.close(st_w)

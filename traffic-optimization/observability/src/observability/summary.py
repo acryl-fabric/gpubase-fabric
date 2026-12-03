@@ -33,6 +33,7 @@ import os
 import sys
 
 from .page import tail_rows
+from . import marks as mk
 from .run import dumps, prepare_out_file, write_atomic
 
 SCHEMA = "gpubase-fabric.observation-summary/v1alpha1"
@@ -180,12 +181,15 @@ def nvme_derived(cols, stats):
     return out
 
 
-def build(run, topo, rows, intervals):
-    """run: run.json 문서, rows: series.csv 줄, intervals: [(이름, from_ms, to_ms)] → summary 문서."""
+def build(run, topo, rows, intervals, segments=None, points=None):
+    """run: run.json 문서, rows: series.csv 줄, intervals: [(이름, from_ms, to_ms)] → summary 문서.
+    segments·points: 작업이 남긴 구간 표시(marks_of). 있으면 문서에 그대로 남긴다(페이지가 구간별로 그린다)."""
     cols = [c for c in run.get("columns") or [] if c.get("role") == "value" and c.get("group")]
     out = {"schema": SCHEMA, "run_id": run.get("run_id"), "node": run.get("node"), "mode": run.get("mode"),
            "interval_ms": run.get("interval_ms"), "run_status": run.get("status"), "rows": len(rows),
            "task": run.get("task"), "link_util_pct": None, "link_util_reason": NO_LINK_UTIL, "intervals": []}
+    if segments or points:
+        out["segments"], out["points"] = segments or [], [{"name": n, "t_ms": t} for n, t in points or []]
     for name, a, b in intervals:
         stats = {c["col"]: column_stats(rows, c, a, b) for c in cols}
         item = {"name": name, "from_ms": a, "to_ms": b, "duration_s": _r((b - a) / 1000), "columns": stats,
@@ -213,6 +217,27 @@ def default_intervals(run, rows):
     return out
 
 
+RESERVED = ("run", "task", "range")
+
+
+def marks_of(run, d):
+    """실행 폴더의 marks.csv → (구간, 점). 닫히지 않은 구간은 작업 끝(없으면 실행 끝)에서 닫는다."""
+    entries, _ = mk.read(os.path.join(d, mk.FILE))
+    end = (run.get("task") or {}).get("end_ms") or run.get("ended_ms")
+    return mk.segments(entries, end)
+
+
+def intervals_for(run, rows, segments):
+    """구간 표시가 있으면 실행 전체 + 구간마다 하나(작업 구간은 저장하지 않은 시간이 섞이므로 뺀다).
+    없으면 실행 전체 + 작업 구간(default_intervals)."""
+    base = default_intervals(run, rows)
+    if not segments:
+        return base
+    named = [(s["name"] + " (구간)" if s["name"] in RESERVED else s["name"], s["start_ms"],
+              max(s["end_ms"], s["start_ms"] + 1)) for s in segments]
+    return [i for i in base if i[0] == "run"] + named
+
+
 def parse_time(text):
     """UTC epoch ms(정수) 또는 ISO 8601(끝에 Z 또는 시간대) → ms."""
     text = str(text).strip()
@@ -230,10 +255,16 @@ def read_marks(path):
 
 
 def brief(summary, topo):
-    """사람이 읽는 몇 줄: 작업 구간(없으면 실행 전체)의 주요 값."""
-    iv = next((i for i in summary["intervals"] if i["name"] == "task"), summary["intervals"][0] if summary["intervals"] else None)
-    if iv is None:
+    """사람이 읽는 몇 줄: 작업 구간, 구간 표시가 있으면 표시한 구간마다(앞의 5개), 둘 다 없으면 실행 전체."""
+    ivs = summary["intervals"]
+    picked = ([i for i in ivs if i["name"] == "task"] or [i for i in ivs if i["name"] not in RESERVED][:5]
+              or ivs[:1])
+    if not picked:
         return "요약할 줄이 없다\n"
+    return "".join(_brief_one(summary, iv) for iv in picked)
+
+
+def _brief_one(summary, iv):
     cs = iv["columns"]
     lines = [f"[{iv['name']}] {iv['duration_s']}초"]
     t = summary.get("task")
@@ -291,7 +322,8 @@ def cmd_summarize(args):
     if locked:
         print(f"{d}: 수집 중(.lock): 덜 쓴 마지막 줄은 버리고 그 시점까지 요약한다", file=sys.stderr)
     try:
-        intervals = default_intervals(run, rows)
+        segs, points = marks_of(run, d)
+        intervals = intervals_for(run, rows, segs)
         if args.marks:
             intervals += read_marks(args.marks)
         if args.from_ is not None or args.to is not None:
@@ -304,7 +336,7 @@ def cmd_summarize(args):
     if any(b <= a for _, a, b in intervals):
         print("구간의 끝이 시작보다 앞이다", file=sys.stderr)
         return 2
-    s = build(run, topo, rows, intervals)
+    s = build(run, topo, rows, intervals, segs, points)
     if out == "-":
         sys.stdout.write(dumps(s))
     else:

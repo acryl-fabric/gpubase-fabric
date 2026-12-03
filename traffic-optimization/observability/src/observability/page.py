@@ -86,7 +86,8 @@ def _span(s):
     return f"{s // 60:g}분" if s % 60 == 0 else f"{s:g}초"
 
 
-UNIT = {"GBps": "GB/s", "G_per_s": "G/s", "per_s": "/s", "cores": "코어", "ratio": "비율", "pct": "%", "degC": "°C"}
+UNIT = {"GBps": "GB/s", "G_per_s": "G/s", "per_s": "/s", "cores": "코어", "ratio": "비율", "pct": "%", "degC": "°C",
+        "reqs": "개"}
 NAMES = {"cpu_cores": "CPU 사용", "instructions": "명령어", "cycles": "사이클", "llc_miss_mem": "메모리 요청(LLC 미스, 추정)",
          "sm_active": "SM 활동", "sm_occupancy": "SM 점유", "tensor_active": "텐서", "dram_active": "GPU 메모리 활동",
          "gr_engine_active": "엔진 활동", "temperature": "온도", "power": "전력", "sm_clock": "SM 클럭",
@@ -94,7 +95,9 @@ NAMES = {"cpu_cores": "CPU 사용", "instructions": "명령어", "cycles": "사�
          "read": "읽기", "write": "쓰기", "rx": "수신", "tx": "송신", "rx_phy": "포트 수신", "tx_phy": "포트 송신",
          "dram_read": "DRAM 읽기", "dram_write": "DRAM 쓰기", "mbm_total": "코어 트래픽 전체(MBM)", "mbm_local": "코어 트래픽 로컬(MBM)",
          "psi_cpu_some": "PSI cpu", "psi_io_some": "PSI io", "psi_memory_some": "PSI memory",
-         "context_switches": "문맥 전환", "cpu_migrations": "CPU 이동"}
+         "context_switches": "문맥 전환", "cpu_migrations": "CPU 이동",
+         "read_iops": "읽기 요청", "write_iops": "쓰기 요청", "read_qdepth": "읽기 큐 깊이", "write_qdepth": "쓰기 큐 깊이",
+         "read_await_ms": "읽기 평균 지연", "write_await_ms": "쓰기 평균 지연"}
 ORDER = ["task", "gpu", "link", "rnic", "memory", "mbm", "kernel"]          # 표의 줄 순서
 SHOWN = set(ORDER) - {"kernel"}
 
@@ -132,6 +135,11 @@ def summary_html(summary, run):
         rows.append(f"<tr><td>{timeline._e('작업' if c.get('target') == 'task' else c.get('target'))}</td><td>{timeline._e(NAMES.get(metric, metric))}</td>"
                     f"<td>{_fmt(st['mean'])}</td><td>{_fmt(st['p95'])}</td><td>{_fmt(st['max'])}</td>"
                     f"<td>{timeline._e(UNIT.get(c.get('unit'), c.get('unit')))}</td><td>{ucell}</td></tr>")
+    for target, d in sorted((iv.get("nvme") or {}).items()):     # 요약이 계산한 NVMe 평균 지연(요청 가중)
+        for k in ("read_await_ms", "write_await_ms"):
+            if d.get(k) is not None:
+                rows.append(f"<tr><td>{timeline._e(target)}</td><td>{timeline._e(NAMES[k])}</td><td>{_fmt(d[k])}</td>"
+                            f"<td>—</td><td>—</td><td>ms</td><td>—</td></tr>")
     t = summary.get("task") or {}
     derived = iv.get("task") or {}
     head = f"<h2>요약 — {'작업 구간' if iv['name'] == 'task' else '실행 전체'} ({iv['duration_s']}초)</h2>"

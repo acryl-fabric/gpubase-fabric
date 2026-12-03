@@ -94,6 +94,13 @@ def strips(topo, columns):
             if io:
                 charts.append(("읽기·쓰기 (데이터만, 추정)", cap, "GB/s",
                                [("읽기" if c["metric"] == "read" else "쓰기", col, c["metric"] == "write") for col, c in io]))
+            rq = {c["metric"]: col for col, c in _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in
+                                                         ("read_iops", "write_iops", "read_qdepth", "write_qdepth"))}
+            ops = [(op, n) for op, n in (("read", "읽기"), ("write", "쓰기")) if f"{op}_qdepth" in rq and f"{op}_iops" in rq]
+            if ops:          # 평균 지연 = 평균 처리 중 요청 / 초당 요청(리틀의 법칙), 요청 없는 창은 빈 값
+                charts.append(("평균 지연 (요청당)", None, "ms",
+                               [(n, ("div", rq[f"{op}_qdepth"], rq[f"{op}_iops"], 1000.0), op == "write") for op, n in ops]))
+                charts.append(("큐 깊이 (평균 처리 중 요청)", None, "개", [(n, rq[f"{op}_qdepth"], op == "write") for op, n in ops]))
         else:
             ports = set(d.get("rdma_ports") or [])
             nets = set(d.get("netdevs") or [])
@@ -176,9 +183,13 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window):
          f"<line class='grid' x1='{LABEL_W}' x2='{LABEL_W + PLOT_W}' y1='{y0 + 4 + h / 2:.1f}' y2='{y0 + 4 + h / 2:.1f}'></line>"]
     data = []
     for name, col, dashed in series:
-        cols = col if isinstance(col, list) else [col]
         pts = []
         for r in rows:
+            if isinstance(col, tuple):          # ("div", 분자, 분모, 배율): 분모가 0 이거나 없으면 빈 값
+                a, b = _num(r.get(col[1])), _num(r.get(col[2]))
+                pts.append((r["_t"], a / b * col[3] if a is not None and b else None))
+                continue
+            cols = col if isinstance(col, list) else [col]
             vs = [_num(r.get(c)) for c in cols]
             v = sum(vs) if vs and all(x is not None for x in vs) else None
             if v is not None and per_window and cols[0] in per_window:

@@ -165,6 +165,21 @@ def task_derived(stats, span_s):
             "note": "IPC = 평균 명령어/평균 사이클. 메모리 요청은 작업 코어의 LLC 미스 × 64 B 추정(장치 DMA 제외)"}
 
 
+def nvme_derived(cols, stats):
+    """NVMe 평균 지연(ms) = 평균 큐 깊이 / 평균 초당 요청 × 1000. 두 열이 같은 창을 쓰므로 구간의 요청 가중 평균
+    (Σ처리 시간 / Σ요청)과 같다. 요청이 없으면 None."""
+    by = {}
+    for c in cols:
+        if c["channel"] == "link" and c["metric"] in ("read_iops", "write_iops", "read_qdepth", "write_qdepth"):
+            by.setdefault(c["target"], {})[c["metric"]] = (stats.get(c["col"]) or {}).get("mean")
+    out = {}
+    for target, m in by.items():
+        out[target] = {f"{op}_await_ms": (_r(m[f"{op}_qdepth"] / m[f"{op}_iops"] * 1000)
+                                          if m.get(f"{op}_qdepth") is not None and m.get(f"{op}_iops") else None)
+                       for op in ("read", "write")}
+    return out
+
+
 def build(run, topo, rows, intervals):
     """run: run.json 문서, rows: series.csv 줄, intervals: [(이름, from_ms, to_ms)] → summary 문서."""
     cols = [c for c in run.get("columns") or [] if c.get("role") == "value" and c.get("group")]
@@ -177,6 +192,9 @@ def build(run, topo, rows, intervals):
                 "utilization": utilization(topo, cols, stats)}
         if any(c["channel"] == "task" for c in cols):
             item["task"] = task_derived(stats, (b - a) / 1000)
+        nv = nvme_derived(cols, stats)
+        if nv:
+            item["nvme"] = nv
         out["intervals"].append(item)
     return out
 

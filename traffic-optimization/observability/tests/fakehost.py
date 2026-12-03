@@ -135,10 +135,10 @@ class FakeHost:
             irq.mkdir(parents=True, exist_ok=True)
             (irq / "effective_affinity_list").write_text(f"{cpus}\n")
 
-    def block_stat(self, ns, read_sectors=0, write_sectors=0):
+    def block_stat(self, ns, read_sectors=0, write_sectors=0, reads=10, read_ms=5, writes=20, write_ms=7):
         d = self.sys / "block" / ns
         d.mkdir(parents=True, exist_ok=True)
-        (d / "stat").write_text(f"    10 0 {read_sectors} 5 20 0 {write_sectors} 7 0 12 12 0 0 0 0 0 0\n")
+        (d / "stat").write_text(f"    {reads} 0 {read_sectors} {read_ms} {writes} 0 {write_sectors} {write_ms} 0 12 12 0 0 0 0 0 0\n")
 
     def netdev_stats(self, name, rx=0, tx=0):
         d = self.sys / "class" / "net" / name / "statistics"

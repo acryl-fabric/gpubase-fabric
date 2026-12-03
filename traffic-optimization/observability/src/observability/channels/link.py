@@ -9,6 +9,14 @@
 
 - NVMe: /sys/block/<이름공간>/stat 의 읽은·쓴 섹터 × 512. 블록 계층이 처리한 데이터만 센다
   (명령·메타데이터는 빠진다, 범위 block_payload). 읽기 = 장치 → 호스트.
+  같은 파일의 요청 칸(범위 block_requests, iostat 와 같은 원천):
+  - read_iops·write_iops: 끝난 요청 수(초당).
+  - read_qdepth·write_qdepth: 끝난 요청들의 처리 시간 합(ms)의 증가 / 경과 시간 = 평균 처리 중 요청 수(리틀의
+    법칙). 처리 시간은 요청이 블록 계층에 들어온 때부터 끝날 때까지다(커널 큐 대기 + 장치). 요청이 끝날 때
+    더해지므로 창보다 긴 요청은 끝난 창에 몰린다.
+  - 평균 지연(ms) = qdepth / iops × 1000 (iostat r_await·w_await). 열로 두지 않고 페이지·요약이 계산한다.
+    요청이 없는 창은 지연이 없다(빈 값).
+  처리 시간 칸은 커널이 32비트로 내보내 2^32 ms 마다 감긴다(큐 깊이 32 면 약 1.5일). 읽을 때 풀어 쓴다.
 - NIC: /sys/class/net/<인터페이스>/statistics/{rx,tx}_bytes. 커널 네트워크 스택을 지난 프레임 바이트
   (범위 netdev_frames). RDMA 트래픽은 대부분 여기에 잡히지 않는다(rnic 채널). 수신 = 장치 → 호스트.
 
@@ -20,6 +28,17 @@ from .base import Availability, Channel, Field, Snapshot
 
 SECTOR = 512
 GB = 1e9
+# stat 칸(0부터): 0 읽기 완료, 2 읽은 섹터, 3 읽기 처리 시간(ms), 4 쓰기 완료, 6 쓴 섹터, 7 쓰기 처리 시간(ms)
+BLK_FIELDS = (0, 2, 3, 4, 6, 7)
+TICKS = (3, 7)
+WRAP = 1 << 32
+# (지표, 칸, 단위, scale, 방향, 범위, 설명)
+NVME = (("read", 2, "GBps", SECTOR / GB, "to_host", "block_payload", "읽은 섹터"),
+        ("write", 6, "GBps", SECTOR / GB, "from_host", "block_payload", "쓴 섹터"),
+        ("read_iops", 0, "per_s", 1.0, "to_host", "block_requests", "읽기 완료 수"),
+        ("write_iops", 4, "per_s", 1.0, "from_host", "block_requests", "쓰기 완료 수"),
+        ("read_qdepth", 3, "reqs", 1e-3, "to_host", "block_requests", "읽기 처리 시간 합(ms)"),
+        ("write_qdepth", 7, "reqs", 1e-3, "from_host", "block_requests", "쓰기 처리 시간 합(ms)"))
 
 
 def _namespaces(names):
@@ -34,6 +53,7 @@ class LinkChannel(Channel):
     def __init__(self):
         self.ns = []        # (블록 장치, 대상 id)
         self.nets = []      # (인터페이스, 대상 id)
+        self._wrap = {}     # (블록 장치, 칸) → (마지막 원본 값, 더할 값): 32비트 처리 시간 풀기
 
     def groups(self, mode):
         return {"link": 10}
@@ -45,7 +65,7 @@ class LinkChannel(Channel):
                 ok = []
                 for ns in _namespaces(d.get("block_devices") or []):
                     st, text = env.read_status(f"/sys/block/{ns}/stat")
-                    if st == "ok" and len(text.split()) >= 7:
+                    if st == "ok" and len(text.split()) >= 8:
                         ok.append(ns)
                     else:
                         avail.append(Availability(self.name, d["id"], "denied" if st == "denied" else "unsupported",
@@ -53,10 +73,10 @@ class LinkChannel(Channel):
                 if ok:
                     self.ns += [(n, d["id"]) for n in ok]
                     avail.append(Availability(self.name, d["id"], "ok"))
-                    for metric, direction, i in (("read", "to_host", 2), ("write", "from_host", 6)):
-                        fields.append(Field(self.name, "link", d["id"], metric, "GBps", "rate",
-                                            tuple(f"blk:{n}:{i}" for n in ok), scale=SECTOR / GB,
-                                            scope="block_payload", direction=direction, source="sysfs block stat",
+                    for metric, i, unit, scale, direction, scope, what in NVME:
+                        fields.append(Field(self.name, "link", d["id"], metric, unit, "rate",
+                                            tuple(f"blk:{n}:{i}" for n in ok), scale=scale, scope=scope,
+                                            direction=direction, source=f"sysfs block stat {what}",
                                             verified="measured", topo_ref=d["link"]))
             if d["kind"] == "nic":
                 for nd in d.get("netdevs") or []:
@@ -86,9 +106,12 @@ class LinkChannel(Channel):
         for ns, target in self.ns:
             st, text = env.read_status(f"/sys/block/{ns}/stat")
             parts = text.split() if st == "ok" else []
-            if len(parts) >= 7:
-                values[f"blk:{ns}:2"] = int(parts[2])
-                values[f"blk:{ns}:6"] = int(parts[6])
+            if len(parts) >= 8:
+                for i in BLK_FIELDS:
+                    v = int(parts[i])
+                    if i in TICKS:
+                        v = self._unwrap((ns, i), v)
+                    values[f"blk:{ns}:{i}"] = v
             else:
                 fail[target] = "denied" if st == "denied" else "error"
         for name, target in self.nets:
@@ -99,3 +122,11 @@ class LinkChannel(Channel):
                 except (TypeError, ValueError):
                     fail[target] = "denied" if st == "denied" else "error"
         return Snapshot(t0, clock.now(), values, fail)
+
+    def _unwrap(self, key, raw):
+        """32비트로 감기는 처리 시간 칸 → 줄지 않는 값. 절반 넘게 줄었을 때만 감긴 것으로 본다(그 밖은 리셋)."""
+        last, add = self._wrap.get(key, (raw, 0))
+        if raw < last and last - raw > WRAP // 2:
+            add += WRAP
+        self._wrap[key] = (raw, add)
+        return raw + add

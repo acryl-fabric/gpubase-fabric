@@ -134,6 +134,22 @@ def test_gpu_device_state_is_drawn_against_its_limit():
     assert "48 GiB" in svg and "300 W" in svg and "평균 61" in svg
 
 
+def test_nvme_latency_is_queue_depth_over_requests_and_empty_without_requests():
+    def col(name, metric, unit):
+        return {"col": name, "role": "value", "kind": "rate", "group": "link", "channel": "link", "target": "0000:98:00.0",
+                "metric": metric, "unit": unit, "dims": {}}
+    cols = [col("ri", "read_iops", "per_s"), col("rq", "read_qdepth", "reqs"), col("wi", "write_iops", "per_s"),
+            col("wq", "write_qdepth", "reqs")]
+    topo = {"devices": [{"id": "0000:98:00.0", "kind": "nvme", "physfn": None, "link": None}], "links": []}
+    charts = timeline.strips(topo, cols)[0][3]
+    assert [t for t, *_ in charts] == ["평균 지연 (요청당)", "큐 깊이 (평균 처리 중 요청)"]
+    assert charts[0][3][0] == ("읽기", ("div", "rq", "ri", 1000.0), False)
+    rows = [{"tick_ms": str(t), "win.link.start_ms": str(t - 1000), "win.link.end_ms": str(t), "ri": "10000", "rq": "8",
+             "wi": "0", "wq": "0"} for t in (1000, 2000)]
+    svg = timeline.timeline_svg(topo, cols, rows)
+    assert "읽기: 평균 0.8 · p95 0.8 · 최대 0.8" in svg and "쓰기: 값 없음" in svg     # 쓰기 요청이 없으면 지연도 없다
+
+
 def test_no_rows_yet():
     assert "아직 수집된 줄이 없다" in timeline.timeline_svg({"devices": [], "links": []}, [], [])
 

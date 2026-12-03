@@ -37,6 +37,10 @@ def render(collector, row):
         for name, ymax, unit, series in charts:
             vals = []
             for sname, col, _ in series:
+                if isinstance(col, tuple):          # ("div", 분자, 분모, 배율): NVMe 평균 지연
+                    a, b = row.get(col[1]), row.get(col[2])
+                    vals.append((sname, a / b * col[3] if a is not None and b else None))
+                    continue
                 group_cols = col if isinstance(col, list) else [col]     # pause 는 방향별 합
                 vs = [row.get(c) for c in group_cols]
                 v = sum(vs) if all(x is not None for x in vs) else None

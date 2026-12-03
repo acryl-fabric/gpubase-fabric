@@ -79,6 +79,17 @@ def test_task_values_give_ipc_cpu_seconds_and_memory_requests():
     assert d["cpu_seconds"] == 40 and d["ipc"] == 0.5 and d["llc_miss_mem_GB"] == 20
 
 
+def test_nvme_latency_is_the_request_weighted_mean():
+    cols = [col(m, channel="link", target="0000:98:00.0", metric=m, unit=u) for m, u in
+            (("read_iops", "per_s"), ("read_qdepth", "reqs"), ("write_iops", "per_s"), ("write_qdepth", "reqs"))]
+    # 1초 창 둘: 요청 1000개·0.5 ms, 요청 9000개·1.5 ms → Σ처리 시간 / Σ요청 = (500 + 13500) / 10000 = 1.4 ms
+    rows = [{**row(1000, 0, 1000, 1000, c="read_iops"), "read_qdepth": "0.5", "write_iops": "0", "write_qdepth": "0"},
+            {**row(2000, 1000, 2000, 9000, c="read_iops"), "read_qdepth": "13.5", "write_iops": "0", "write_qdepth": "0"}]
+    stats = {c["col"]: sm.column_stats(rows, c, 0, 2000) for c in cols}
+    d = sm.nvme_derived(cols, stats)["0000:98:00.0"]
+    assert d["read_await_ms"] == pytest.approx(1.4) and d["write_await_ms"] is None
+
+
 def test_parse_time_accepts_ms_and_iso_with_a_zone():
     assert sm.parse_time("1796220084381") == 1796220084381
     assert sm.parse_time("2026-12-02T10:00:00Z") == sm.parse_time("2026-12-02T19:00:00+09:00")

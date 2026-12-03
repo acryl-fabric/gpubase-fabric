@@ -5,7 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""link 채널: NVMe 블록 통계와 netdev 바이트. 가짜 sysfs 로만."""
+"""link 채널: NVMe 블록 통계(바이트·요청·큐 깊이)와 netdev 바이트. 가짜 sysfs 로만."""
 import pytest
 
 from observability import topology as tp
@@ -88,3 +88,31 @@ def test_down_interfaces_get_no_columns(node):
     fields, avail = LinkChannel().probe(env, topo, "always")
     assert not any(f.target == "netdev:ens9f1np1" for f in fields)
     assert ("netdev:ens9f1np1", "disabled") in {(a.target, a.status) for a in avail}
+
+
+def test_nvme_requests_and_queue_depth_give_latency_by_littles_law(node):
+    h, env, topo = node
+    ch = LinkChannel()
+    fields, _ = ch.probe(env, topo, "always")
+    f = {x.metric: x for x in fields if x.target == "0000:98:00.0"}
+    assert (f["read_qdepth"].unit, f["read_qdepth"].scope, f["read_iops"].unit) == ("reqs", "block_requests", "per_s")
+
+    def io():            # 2초 동안 읽기 20000개(각 0.8 ms → 처리 시간 합 16000 ms), 쓰기 없음
+        h.block_stat("nvme0n1", read_sectors=1000, reads=10 + 20000, read_ms=5 + 16000)
+    v, fail = two_reads(ch, fields, env, "link", StepClock(), io, seconds=2.0)
+    assert v["0000:98:00.0|read_iops"] == pytest.approx(10000) and v["0000:98:00.0|read_qdepth"] == pytest.approx(8.0)
+    assert v["0000:98:00.0|read_qdepth"] / v["0000:98:00.0|read_iops"] * 1000 == pytest.approx(0.8)
+    assert v["0000:98:00.0|write_iops"] == 0 and v["0000:98:00.0|write_qdepth"] == 0 and not fail
+
+
+def test_processing_time_that_wraps_at_32_bits_is_unwrapped(node):
+    h, env, topo = node
+    h.block_stat("nvme0n1", reads=100, read_ms=2**32 - 1000)
+    ch = LinkChannel()
+    fields, _ = ch.probe(env, topo, "always")
+
+    def wrap():          # 1초 동안 요청 1000개, 처리 시간 3000 ms → 커널 값은 2^32 을 넘어 2000 으로 감긴다
+        h.block_stat("nvme0n1", reads=1100, read_ms=2000)
+    v, fail = two_reads(ch, fields, env, "link", StepClock(), wrap)
+    assert v["0000:98:00.0|read_qdepth"] == pytest.approx(3.0) and not fail
+

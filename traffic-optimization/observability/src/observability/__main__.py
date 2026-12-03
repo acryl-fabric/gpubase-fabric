@@ -111,6 +111,15 @@ def parser():
     t.add_argument("--node", help="출력에 적을 노드 이름")
     t.set_defaults(func=cmd_topo)
 
+    pr = sub.add_parser("probe", help="수집할 수 있는 것 점검", description="collect 를 시작할 때처럼 채널마다 대상을 찾아 "
+                        "한 번 읽어 보고, 쓸 수 있는 것과 없는 이유를 보인다(파일을 만들지 않는다)")
+    pr.add_argument("--mode", choices=("always", "profile"), default="always", help="주기를 볼 모드(기본 always)")
+    pr.add_argument("--channels", metavar="LIST", help="점검할 채널(쉼표). 기본은 전부(task 는 collect -- 명령에서만)")
+    pr.add_argument("--json", action="store_true", help="JSON 보고서를 표준 출력에")
+    pr.add_argument("--no-tools", action="store_true", help="lspci·nvidia-smi 를 부르지 않는다")
+    pr.add_argument("--node", help="보고서에 적을 노드 이름")
+    pr.set_defaults(func=_probe)
+
     c = sub.add_parser("collect", help="통합 수집", description="틱 격자에 맞춰 장치·커널 카운터를 모아 실행 폴더에 남긴다")
     c.add_argument("--out", required=True, metavar="DIR", help="실행 폴더(없거나 비어 있어야 한다)")
     c.add_argument("--mode", choices=("always", "profile"), default=None,
@@ -185,6 +194,11 @@ def _summarize(args, env=None):
 def _page(args, env=None):
     from .page import cmd_page
     return cmd_page(args)
+
+
+def _probe(args, env=None):
+    from .probe import cmd_probe
+    return cmd_probe(args, env)
 
 
 def _watch(args, env=None):

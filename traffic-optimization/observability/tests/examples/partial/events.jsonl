@@ -1,0 +1,6 @@
+{"t_ms": 1800000004000, "kind": "fail", "group": "link", "targets": {"netdev:ens9f1np1": "error"}}
+{"t_ms": 1800000005000, "kind": "fail", "group": "link", "targets": {"netdev:ens9f1np1": "error"}}
+{"t_ms": 1800000006000, "kind": "fail", "group": "link", "targets": {"netdev:ens9f1np1": "error"}}
+{"t_ms": 1800000007000, "kind": "fail", "group": "link", "targets": {"netdev:ens9f1np1": "error"}}
+{"t_ms": 1800000008000, "kind": "fail", "group": "link", "targets": {"netdev:ens9f1np1": "error"}}
+{"t_ms": 1800000009000, "kind": "fail", "group": "link", "targets": {"netdev:ens9f1np1": "error"}}

@@ -53,7 +53,7 @@ from .channels.task import TaskChannel
 from .clock import MIN_INTERVAL_MS, Clock, TickGrid, iso_utc
 from . import page
 from . import summary
-from .run import ColumnSet, dumps, write_atomic
+from .run import ColumnSet, dumps, prepare_out_file, write_atomic
 from .task import Task
 
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
@@ -452,6 +452,10 @@ def cmd_collect(args, env=None):
         return 2
     if args.html and page.collides(args.out, args.html):
         print(f"{args.html}: 실행 폴더의 {page.collides(args.out, args.html)} 와 같은 파일이다", file=sys.stderr)
+        return 2
+    why = prepare_out_file(args.html)          # 수집을 다 하고 나서 페이지를 못 쓰는 일이 없게 미리
+    if why:
+        print(why, file=sys.stderr)
         return 2
     clock = Clock()
     task = Task(command, clock, redact=args.redact_cmd) if command else None

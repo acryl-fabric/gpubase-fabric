@@ -18,6 +18,7 @@ from observability import topology_html as th
 from observability.hostenv import HostEnv, Result
 
 from fakehost import FakeHost, dev_node
+from test_collect import host        # noqa: F401  (fixture)
 
 
 def env_with(tmp_path, h=None, lspci=""):
@@ -105,3 +106,33 @@ def test_matrix_marks_cells_that_disagree_with_nvidia_smi(tmp_path):
         p["nvidia_smi"] = "PHB" if {p["a"], p["b"]} == {"0000:31:00.0", "0000:4b:00.0"} else None
     page = th.render(t)
     assert re.search(r"<td class='NODE diff' title='nvidia-smi: PHB'>NODE</td>", page)
+
+
+def test_output_folders_are_made_first_and_an_unwritable_one_is_refused_before_any_work(tmp_path, host, capsys):
+    """topo·page·summarize·collect 의 출력 파일 폴더: 없으면 만들고, 못 쓰면 일을 시작하기 전에 거절(종료 코드 2)."""
+    h, env, stats = host
+    assert cli.main(["topo", "--no-tools", "--html", str(tmp_path / "new" / "deep" / "t.html")], env=env) == 0
+    assert (tmp_path / "new" / "deep" / "t.html").exists()
+    run = tmp_path / "r"
+    assert cli.main(["collect", "--out", str(run), "--duration", "1", "--channels", "link", "--no-tools",
+                     "--html", str(tmp_path / "pages" / "live.html")], env=env) == 0
+    assert (tmp_path / "pages" / "live.html").exists()
+    assert cli.main(["page", str(run), "--html", str(tmp_path / "p2" / "x.html")]) == 0
+    assert cli.main(["summarize", str(run), "--out", str(tmp_path / "s" / "x.json")]) == 0
+    locked = tmp_path / "ro"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        if os.access(locked, os.W_OK):
+            pytest.skip("root 는 권한과 상관없이 쓸 수 있다")
+        capsys.readouterr()
+        assert cli.main(["topo", "--no-tools", "--json", str(locked / "t.json")], env=env) == 2
+        assert cli.main(["collect", "--out", str(tmp_path / "r2"), "--duration", "1", "--channels", "link", "--no-tools",
+                         "--html", str(locked / "sub" / "x.html")], env=env) == 2
+        assert not (tmp_path / "r2").exists()                       # 수집을 시작하지 않았다
+        assert cli.main(["page", str(run), "--html", str(locked / "x.html")]) == 2
+        assert cli.main(["summarize", str(run), "--out", str(locked / "x.json")]) == 2
+        err = capsys.readouterr().err
+        assert "쓸 수 없다" in err and "만들 수 없다" in err and "Traceback" not in err
+    finally:
+        locked.chmod(0o700)

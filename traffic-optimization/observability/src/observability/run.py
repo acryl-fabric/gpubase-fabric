@@ -16,6 +16,21 @@ import re
 import tempfile
 
 
+def prepare_out_file(path):
+    """출력 파일의 폴더를 미리 만든다(collect --out 처럼 없으면 만든다). 못 만들거나 쓸 수 없으면 사람이 읽을
+    이유를, 괜찮으면 None 을 돌려준다. '-'(표준 출력)와 None 은 건너뛴다. 일을 시작하기 전에 부른다."""
+    if path in (None, "-"):
+        return None
+    d = os.path.dirname(os.path.abspath(os.fspath(path)))
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError as e:
+        return f"{path}: 폴더 {d} 를 만들 수 없다({e.strerror})"
+    if not os.access(d, os.W_OK | os.X_OK):
+        return f"{path}: 폴더 {d} 에 쓸 수 없다"
+    return None
+
+
 def write_atomic(path, text):
     path = os.fspath(path)
     d = os.path.dirname(os.path.abspath(path))

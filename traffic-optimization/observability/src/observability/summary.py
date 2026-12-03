@@ -33,7 +33,7 @@ import os
 import sys
 
 from .page import tail_rows
-from .run import dumps, write_atomic
+from .run import dumps, prepare_out_file, write_atomic
 
 SCHEMA = "gpubase-fabric.observation-summary/v1alpha1"
 NO_LINK_UTIL = "장치 쪽 카운터로는 링크 전체 사용량을 직접 관측하지 못한다"
@@ -282,6 +282,10 @@ def cmd_summarize(args):
     out = args.out or (None if locked else os.path.join(d, "summary.json"))
     if out is None:
         print(f"{d}: 수집 중인 폴더다. 그 시점까지 요약하려면 --out 을 준다", file=sys.stderr)
+        return 2
+    why = prepare_out_file(out)
+    if why:
+        print(why, file=sys.stderr)
         return 2
     run, topo, rows = load_run(d)
     if locked:

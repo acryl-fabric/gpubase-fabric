@@ -26,7 +26,7 @@ import sys
 import tempfile
 
 from . import timeline
-from .run import write_atomic
+from .run import prepare_out_file, write_atomic
 
 CHUNK = 1 << 20
 RESERVED = (".lock", "run.json", "topology.json", "series.csv", "events.jsonl")    # 실행 폴더의 파일
@@ -229,6 +229,10 @@ def cmd_page(args):
             return 2
     if (args.window is not None and not args.window > 0) or (args.refresh is not None and not args.refresh > 0):
         print("--window 와 --refresh 는 0보다 커야 한다", file=sys.stderr)
+        return 2
+    why = prepare_out_file(args.html)
+    if why:
+        print(why, file=sys.stderr)
         return 2
     name = collides(args.run, args.html)
     if name:

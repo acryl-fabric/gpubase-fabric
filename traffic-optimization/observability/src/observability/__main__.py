@@ -20,7 +20,7 @@ from . import VERSION
 from . import topology as tp
 from . import topology_enrich, topology_html
 from .hostenv import HostEnv
-from .run import dumps, write_atomic
+from .run import dumps, prepare_out_file, write_atomic
 
 PROG = "python -m observability"
 
@@ -76,6 +76,11 @@ def text_tree(topo):
 
 
 def cmd_topo(args, env=None):
+    for path in (args.json, args.html):
+        why = prepare_out_file(path)
+        if why:
+            print(why, file=sys.stderr)
+            return 2
     env = env or HostEnv()
     topo = tp.build(env, include_all=args.all, node=args.node, pairs=args.pairs)
     topology_enrich.enrich(topo, env, tools=not args.no_tools)

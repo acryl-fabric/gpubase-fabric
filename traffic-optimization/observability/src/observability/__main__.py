@@ -120,6 +120,12 @@ def parser():
     pr.add_argument("--node", help="보고서에 적을 노드 이름")
     pr.set_defaults(func=_probe)
 
+    mg = sub.add_parser("merge", help="실행 폴더 맞대어 붙이기", description="여러 실행 폴더(보통 노드마다 하나)의 "
+                        "series.csv 를 tick_ms 로 외부 조인한다(재집계 없음). 노드 사이 시계 동기는 보장하지 않는다")
+    mg.add_argument("runs", nargs="+", metavar="DIR", help="collect 의 실행 폴더(둘 이상, 간격이 같고 노드 이름이 달라야 한다)")
+    mg.add_argument("--out", required=True, metavar="FILE", help="쓸 CSV. 계보는 FILE.merge.json")
+    mg.set_defaults(func=_merge)
+
     c = sub.add_parser("collect", help="통합 수집", description="틱 격자에 맞춰 장치·커널 카운터를 모아 실행 폴더에 남긴다")
     c.add_argument("--out", required=True, metavar="DIR", help="실행 폴더(없거나 비어 있어야 한다)")
     c.add_argument("--mode", choices=("always", "profile"), default=None,
@@ -199,6 +205,11 @@ def _page(args, env=None):
 def _probe(args, env=None):
     from .probe import cmd_probe
     return cmd_probe(args, env)
+
+
+def _merge(args, env=None):
+    from .merge import cmd_merge
+    return cmd_merge(args, env)
 
 
 def _watch(args, env=None):

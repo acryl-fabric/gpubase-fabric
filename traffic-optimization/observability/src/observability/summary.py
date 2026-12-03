@@ -135,16 +135,24 @@ def utilization(topo, columns, stats):
             continue
         dev = _device_of(topo, c["target"])
         link = links.get(dev.get("link")) if dev else None
-        cap = (link or {}).get("cap_GBps")
+        pcie = (link or {}).get("cap_GBps")
+        line = line_GBps(topo, c["target"]) if kind == "util_est" else None
+        shared = kind == "util_est" and dev is not None and (len(users.get(dev["link"], [])) > 1 or dev.get("physfn"))
+        # NIC 포트 바이트의 상한 = 이더넷 회선과 PCIe 링크 중 작은 쪽. 포트 회선은 그 포트 혼자 쓰므로 PCIe 를
+        # 여러 기능이 나눠 써도 회선 기준 사용률은 낸다.
+        if line is not None and (shared or pcie is None or line <= pcie):
+            cap, basis = line, "ethernet"
+        else:
+            cap, basis = pcie, "pcie"
         item = {"kind": kind, "column": c["col"], "target": c["target"], "device": dev["id"] if dev else None,
                 "link": dev.get("link") if dev else None, "direction": c.get("direction") or c["metric"],
-                "cap_GBps": cap}
+                "cap_GBps": cap, "basis": basis, "pcie_GBps": pcie, "line_GBps": line}
         reason = None
         if dev is None:
             reason = "장치를 찾지 못했다(unmapped)"
         elif cap is None:
             reason = "링크 용량을 모른다"
-        elif kind == "util_est" and (len(users.get(dev["link"], [])) > 1 or dev.get("physfn")):
+        elif shared and basis == "pcie":
             reason = "링크를 여러 기능이 나눠 쓴다(장치 하나의 몫만 안다)"
         if reason:
             item.update(mean_pct=None, p95_pct=None, max_pct=None, reason=reason)
@@ -153,6 +161,17 @@ def utilization(topo, columns, stats):
             item.update(mean_pct=pct(st.get("mean")), p95_pct=pct(st.get("p95")), max_pct=pct(st.get("max")))
         out.append(item)
     return out
+
+
+def line_GBps(topo, target):
+    """netdev 또는 RDMA 포트 대상의 이더넷 회선 속도(GB/s). RDMA 포트는 같은 PCI 기능의 netdev 로 찾는다."""
+    nets = {n["id"]: n for n in topo.get("netdevs") or []}
+    if target in nets:
+        return nets[target].get("line_GBps")
+    port = next((r for r in topo.get("rdma_ports") or [] if r.get("id") == target), None)
+    if port:
+        return next((n.get("line_GBps") for n in nets.values() if n.get("function") == port.get("function")), None)
+    return None
 
 
 def task_derived(stats, span_s):

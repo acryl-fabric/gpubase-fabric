@@ -179,6 +179,18 @@ def test_lines_break_at_two_empty_windows_and_a_lone_value_is_a_dot():
     assert svg.count("<polyline") == 1 and svg.count("<circle") == 0
 
 
+def test_nic_strip_uses_the_line_rate():
+    def col(name, metric, unit, kind, channel="pause"):
+        return {"col": name, "role": "value", "kind": kind, "group": "ethtool", "channel": channel, "target": "netdev:e0",
+                "metric": metric, "unit": unit, "dims": {}}
+    cols = [col("b", "tx_phy", "GBps", "rate", channel="link")]
+    topo = {"devices": [{"id": "0000:17:00.0", "kind": "nic", "rdma": False, "physfn": None, "link": "link:c",
+                         "netdevs": ["netdev:e0"], "rdma_ports": [], "block_devices": []}],
+            "links": [{"id": "link:c", "cap_GBps": 31.5}], "netdevs": [{"id": "netdev:e0", "line_GBps": 25.0}]}
+    charts = {t: (y, u) for t, y, u, _ in timeline.strips(topo, cols)[0][3]}
+    assert charts["netdev·포트 바이트 (추정)"] == (25.0, "GB/s")                # PCIe 31.5 가 아니라 회선 25
+
+
 def test_no_rows_yet():
     assert "아직 수집된 줄이 없다" in timeline.timeline_svg({"devices": [], "links": []}, [], [])
 

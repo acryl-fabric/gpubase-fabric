@@ -179,6 +179,14 @@ def _func_attrs(env, bdf):
     }
 
 
+def _net_speed(env, name):
+    """이더넷 협상 속도(/sys/class/net/<이름>/speed, Mb/s) → 방향당 GB/s. 링크가 꺼져 있거나 모르면 None.
+    포트를 지나는 바이트의 상한이다(PCIe 링크 용량과 별개, 사용률 분모는 둘 중 작은 쪽)."""
+    mbps = env.read_int(f"/sys/class/net/{name}/speed")
+    return {"speed_Mbps": mbps if mbps and mbps > 0 else None,
+            "line_GBps": round(mbps / 8000, 3) if mbps and mbps > 0 else None}
+
+
 def _refs(env, bdf):
     base = f"{PCI_DEVICES}/{bdf}"
     netdevs = env.listdir(f"{base}/net") or []
@@ -287,7 +295,7 @@ def build(env=None, include_all=False, node=None, pairs="default"):
     for b in bridges:
         b["link"] = link_of.get(b["id"])
 
-    netdevs = [{"id": n, "function": d["id"]} for d in devices for n in d["netdevs"]]
+    netdevs = [{"id": n, "function": d["id"], **_net_speed(env, n.split(":", 1)[1])} for d in devices for n in d["netdevs"]]
     rdma_ports = [r for d in devices for r in d.pop("_rdma")]
     host_bridges = [dict(h) for h in sorted(hbs.values(), key=lambda h: (h["domain"], h["bus"]))
                     if h["id"] in keep or include_all]

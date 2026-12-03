@@ -66,6 +66,11 @@ def strips(topo, columns):
             continue
         cap = (links.get(d["link"]) or {}).get("cap_GBps")
         kind = "rnic" if d["kind"] == "nic" and d.get("rdma") else d["kind"]
+        if d["kind"] == "nic":   # 포트 바이트의 상한은 이더넷 회선과 PCIe 중 작은 쪽
+            lines = [n.get("line_GBps") for n in topo.get("netdevs") or [] if n["id"] in (d.get("netdevs") or [])]
+            lines = [x for x in lines if x]
+            if lines and (cap is None or max(lines) < cap):
+                cap = max(lines)
         charts = []
         if d["kind"] == "gpu":
             pc = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in ("pcie_to_host", "pcie_from_host"))

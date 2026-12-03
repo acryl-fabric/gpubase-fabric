@@ -71,6 +71,29 @@ def test_utilization_names_its_numerator_and_link_and_refuses_shared_links():
     assert u["e"]["mean_pct"] is None and "나눠 쓴다" in u["e"]["reason"]
 
 
+def test_nic_bytes_use_the_ethernet_line_when_it_is_the_smaller_cap():
+    topo = {"links": [{"id": "link:c", "cap_GBps": 31.5}, {"id": "link:d", "cap_GBps": 3.9}],
+            "devices": [{"id": "0000:17:00.0", "kind": "nic", "link": "link:c", "netdevs": ["netdev:e0"],
+                         "rdma_ports": ["rdma:m0/1"]},
+                        {"id": "0000:17:00.1", "kind": "nic", "link": "link:c", "netdevs": ["netdev:e1"]},
+                        {"id": "0000:05:00.0", "kind": "nic", "link": "link:d", "netdevs": ["netdev:x0"]}],
+            "netdevs": [{"id": "netdev:e0", "function": "0000:17:00.0", "line_GBps": 25.0},
+                        {"id": "netdev:e1", "function": "0000:17:00.1", "line_GBps": 25.0},
+                        {"id": "netdev:x0", "function": "0000:05:00.0", "line_GBps": 12.5}],
+            "rdma_ports": [{"id": "rdma:m0/1", "function": "0000:17:00.0"}]}
+    cols = [col("p", channel="link", target="netdev:e0", metric="tx_phy"),
+            col("r", channel="rnic", target="rdma:m0/1", metric="tx"),
+            col("x", channel="link", target="netdev:x0", metric="rx")]
+    stats = {k: {"mean": 12.5, "p95": 25.0, "max": 25.0} for k in ("p", "r")}
+    stats["x"] = {"mean": 1.95, "p95": 3.9, "max": 3.9}
+    u = {x["column"]: x for x in sm.utilization(topo, cols, stats)}
+    # 두 포트가 PCIe 링크를 나눠 써도 회선은 포트 몫이라 회선 기준으로 낸다(예전에는 거부)
+    assert (u["p"]["basis"], u["p"]["cap_GBps"], u["p"]["mean_pct"], u["p"]["p95_pct"]) == ("ethernet", 25.0, 50, 100)
+    assert u["r"]["basis"] == "ethernet" and u["r"]["line_GBps"] == 25.0 and u["r"]["mean_pct"] == 50
+    # PCIe(Gen3 x4 3.9 GB/s)가 회선(100G)보다 좁으면 PCIe 가 분모
+    assert (u["x"]["basis"], u["x"]["cap_GBps"], u["x"]["mean_pct"]) == ("pcie", 3.9, 50)
+
+
 def test_task_values_give_ipc_cpu_seconds_and_memory_requests():
     stats = {"task__task__cpu_cores_cores": {"mean": 4.0, "observed_fraction": 1.0},
              "task__task__instructions_G_per_s": {"mean": 6.0}, "task__task__cycles_G_per_s": {"mean": 12.0},

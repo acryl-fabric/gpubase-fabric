@@ -259,3 +259,17 @@ def test_devices_on_one_host_bridge_are_phb(tmp_path):
     h.gpu("0000:31:00.0", "0000:30:02.0")
     h.nic("0000:32:00.0", "0000:30:03.0")
     assert pair(build(h), "0000:31:00.0", "0000:32:00.0")["pcie"] == "PHB"
+
+
+def test_netdevs_carry_their_negotiated_ethernet_speed(tmp_path):
+    from fakehost import dev_node
+    from observability.hostenv import HostEnv
+    h = dev_node(tmp_path)
+    for name, mbps in (("ens9f0np0", "200000"), ("ens9f1np1", "-1")):        # 꺼진 포트는 -1
+        d = h.sys / "class" / "net" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "speed").write_text(mbps + "\n")
+    nets = {n["id"]: n for n in tp.build(HostEnv(root=h.root))["netdevs"]}
+    assert (nets["netdev:ens9f0np0"]["speed_Mbps"], nets["netdev:ens9f0np0"]["line_GBps"]) == (200000, 25.0)
+    assert nets["netdev:ens9f1np1"]["line_GBps"] is None
+

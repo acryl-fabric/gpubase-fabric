@@ -162,7 +162,8 @@ def interval_table(iv, run):
         if c.get("group") == "cpu" and (st.get("max") or 0) < 0.05:
             continue              # 소켓 CPU 의 0.05 코어 미만 줄도 같다
         u = util.get(col)
-        ucell = (f"{u['mean_pct']:.1f}% / {u['p95_pct']:.1f}%" if u and u.get("mean_pct") is not None
+        ucell = (f"{u['mean_pct']:.1f}% / {u['p95_pct']:.1f}%" + (" (회선)" if u.get("basis") == "ethernet" else "")
+                 if u and u.get("mean_pct") is not None
                  else ("—" if not u else _e_reason(u.get("reason"))))
         rows.append(f"<tr><td>{timeline._e('작업' if c.get('target') == 'task' else c.get('target'))}</td><td>{timeline._e(NAMES.get(metric, metric))}</td>"
                     f"<td>{_fmt(st['mean'])}</td><td>{_fmt(st['p95'])}</td><td>{_fmt(st['max'])}</td>"

@@ -219,13 +219,17 @@ def _chart(y0, title, ymax, unit, series, rows, t0, t1, color, per_window, group
     stats_lines = []
     y = lambda v: y0 + 4 + h - min(max(v, 0), top) / top * h
     for name, col, dashed, pts in data:
-        runs, cur = [], {}            # 빈 값에서 선을 끊는다(빈 창 건너편과 잇지 않는다)
+        # 빈 창이 둘 이상 이어지면 선을 끊는다(그 건너편과 잇지 않는다). 하나뿐인 빈 창은 잇는다: 0.1초 수집에서
+        # DCGM 샘플이 창 경계에서 흔들려 창의 몇 %가 하나씩 비는데, 그때마다 끊으면 선이 잘게 부서진다.
+        runs, cur, empty = [], {}, 0
         for t, v in sorted(pts, key=lambda p: p[0]):
             if v is None:
-                if cur:
+                empty += 1
+                if empty == 2 and cur:
                     runs.append(cur)
-                cur = {}
+                    cur = {}
                 continue
+            empty = 0
             cur.setdefault(int((t - t0) / span * (PLOT_W - 1)), []).append(v)
         if cur:
             runs.append(cur)

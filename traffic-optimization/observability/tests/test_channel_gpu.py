@@ -317,3 +317,47 @@ DISCOVERY_RECORDED = """\
 
 def test_recorded_discovery_output():
     assert g.parse_discovery(DISCOVERY_RECORDED) == {0: "00000000:CA:00.0"}
+
+
+# `nvidia-smi --query-compute-apps=gpu_bus_id,pid --format=csv,noheader` 모양(개발 노드 출력, pid 는 바꿈)
+APPS = "00000000:31:00.0, 1001\n00000000:31:00.0, 1002\n00000000:31:00.0, 1003\n"
+
+
+class Tick:
+    def __init__(self):
+        self.t = 100.0
+
+    def now(self):
+        return self.t
+
+
+def test_compute_apps_are_counted_per_gpu():
+    assert g.parse_compute_apps(APPS) == {"0000:31:00.0": 3}
+    assert g.parse_compute_apps("") == {} and g.parse_compute_apps("No running processes found\n") == {}
+
+
+def test_process_count_every_5_seconds_with_zero_for_idle_gpus_and_empty_when_stale(topo_env):
+    """GPU 를 나눠 쓰는 작업 수: 묶음 gpu_procs(5초), 쉬는 GPU 는 0, 마지막 결과가 15초 넘게 오래되면 빈 칸."""
+    out = {"discovery": DISCOVERY, "dmon": DMON2, "nvidia-smi": APPS}
+    env, topo = topo_env(out)
+    ch = g.GpuChannel()
+    fields, avail = ch.probe(env, topo, "always")
+    procs = [f for f in fields if f.metric == "processes"]
+    assert [(f.target, f.group, f.kind, f.unit) for f in procs] == \
+        [("0000:31:00.0", "gpu_procs", "gauge", "count"), ("0000:4b:00.0", "gpu_procs", "gauge", "count")]
+    assert ch.groups("profile")["gpu_procs"] == 5000
+    ch.env, ch.clock = env, Tick()
+    ch.poll_procs()                                       # start() 가 처음 한 번, 그 뒤 스레드가 5초마다
+    snap = ch.read(env, "gpu_procs", ch.clock)
+    assert snap.values == {"procs:0000:31:00.0": 3, "procs:0000:4b:00.0": 0} and not snap.fail
+    ch.clock.t += 16                                      # nvidia-smi 가 멎었다
+    snap = ch.read(env, "gpu_procs", ch.clock)
+    assert snap.values == {} and snap.fail == {"0000:31:00.0": "timeout", "0000:4b:00.0": "timeout"}
+
+
+def test_without_nvidia_smi_the_process_count_is_unsupported(topo_env):
+    env, topo = topo_env({"discovery": DISCOVERY, "dmon": DMON2})
+    fields, avail = g.GpuChannel().probe(env, topo, "always")
+    assert not [f for f in fields if f.metric == "processes"]
+    assert {(a.target, a.metric, a.status) for a in avail if a.metric == "processes"} == \
+        {("0000:31:00.0", "processes", "unsupported"), ("0000:4b:00.0", "processes", "unsupported")}

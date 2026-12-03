@@ -34,6 +34,12 @@
 
 행 값: 필드마다 이번 창(직전 읽기 ~ 이번 읽기)에 도착한 유효 샘플의 평균. 없으면 빈 칸이고 이전 값을 이어
 쓰지 않는다. 필드마다 n 열(평균에 들어간 줄 수)을 함께 낸다. n 은 독립된 하드웨어 측정 횟수가 아니다.
+
+GPU 를 쓰는 연산 프로세스 수(묶음 gpu_procs, 두 모드 모두 5초): 한 GPU 를 여러 작업이 시간 분할로 나눠 쓰면 둘 다
+느려지지만 활동 지표는 "바쁜 GPU" 하나로만 보인다(실험에서 학습·추론을 같은 GPU 에 두자 둘 다 약 절반). 그래서
+`nvidia-smi --query-compute-apps` 로 GPU별 연산 프로세스 수를 센다(그래픽 프로세스와 MIG 인스턴스 구분은 없다,
+같은 GPU 의 MIG 인스턴스 프로세스는 그 GPU 에 센다). 한 번에 수십 ms 가 걸려 0.1초 틱을 밀지 않게 별도 스레드가
+5초마다 읽고, 틱은 마지막 결과를 가져간다. 마지막 결과가 15초보다 오래되면 빈 칸(timeout).
 """
 import math
 import re
@@ -66,6 +72,20 @@ HEADER = {**{f: v[0] for f, v in FIELDS.items()}, **{f: v[0] for f, v in LIMITS.
 # 시험 노드에서 다른 도구와 대조한 필드(PCIe: 페이로드 대비, 장치 상태: nvidia-smi 와 같은 값)
 MEASURED = {1009, 1010, 150, 155, 100, 101, 252}
 PROBE_TIMEOUT = 10.0
+PROCS_MS = 5000
+PROCS_CMD = ["nvidia-smi", "--query-compute-apps=gpu_bus_id,pid", "--format=csv,noheader"]
+
+
+def parse_compute_apps(text):
+    """nvidia-smi --query-compute-apps=gpu_bus_id,pid 출력 → {정규화한 BDF: 프로세스 수}."""
+    from ..topology import normalize_bdf
+    out = {}
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        b = normalize_bdf(parts[0]) if parts and parts[0] else None
+        if b and len(parts) >= 2 and parts[1].isdigit():
+            out[b] = out.get(b, 0) + 1
+    return out
 MAX_FAILURES = 3
 
 
@@ -127,9 +147,13 @@ class GpuChannel(Channel):
         self.disabled = False
         self.last_read = None
         self.events = []            # (종류, 내용) — collect 가 가져가 events.jsonl 에 쓴다
+        self.procs_targets = []     # 프로세스 수를 낼 GPU 대상 id
+        self.procs = None           # (단조 시각, {BDF: 수}) 마지막 nvidia-smi 결과
+        self.procs_stop = threading.Event()
+        self.procs_thread = None
 
     def groups(self, mode):
-        return {"gpu": 100}
+        return {"gpu": 100, "gpu_procs": PROCS_MS}
 
     def _cmd(self, ms, count=None, extra=()):
         cmd = ["dcgmi", "dmon", "-e", ",".join(str(f) for f in [*self.fids, *extra]), "-d", str(ms)]
@@ -195,6 +219,18 @@ class GpuChannel(Channel):
             unmapped = target.startswith("gpu-dcgm:")
             avail.append(Availability(self.name, target, "ok" if ok_any else "unsupported",
                                       "PCI 주소 대응 실패(unmapped): 토폴로지에 붙이지 않는다" if unmapped else ""))
+        pr = env.run(PROCS_CMD, PROBE_TIMEOUT)          # GPU 를 쓰는 연산 프로세스 수
+        for gid, target in sorted(self.targets.items()):
+            if target.startswith("gpu-dcgm:"):
+                continue
+            if pr.status != "ok":
+                avail.append(Availability(self.name, target, "unsupported",
+                                          f"nvidia-smi --query-compute-apps: {pr.status}", metric="processes"))
+                continue
+            self.procs_targets.append(target)
+            fields.append(Field(self.name, "gpu_procs", target, "processes", "count", "gauge", (f"procs:{target}",),
+                                calc="state", source="nvidia-smi --query-compute-apps (연산 프로세스 수)",
+                                verified="documented", topo_ref=links.get(target)))
         return fields, avail
 
     # ------------------------------------------------------------------ 스트림
@@ -203,6 +239,25 @@ class GpuChannel(Channel):
         self.last_read = clock.now()
         if self.want:
             self._spawn()
+        if self.procs_targets:
+            self.poll_procs()
+            self.procs_thread = threading.Thread(target=self._procs_loop, name="gpu-procs", daemon=True)
+            self.procs_thread.start()
+
+    def poll_procs(self):
+        """nvidia-smi 한 번 → 마지막 결과를 바꾼다. 실패하면 바꾸지 않는다(오래되면 read 가 빈 칸으로)."""
+        r = self.env.run(PROCS_CMD, PROBE_TIMEOUT)
+        if r.status == "ok":
+            counts = parse_compute_apps(r.stdout)
+            with self.lock:
+                self.procs = (self.clock.now(), counts)
+
+    def _procs_loop(self):
+        while not self.procs_stop.wait(PROCS_MS / 1000):
+            try:
+                self.poll_procs()
+            except Exception as e:           # 한 번 실패해도 다음 주기에 다시
+                self.events.append(("gpu_procs_error", f"{type(e).__name__}: {e}"[:200]))
 
     def _spawn(self):
         with self.lock:
@@ -290,6 +345,17 @@ class GpuChannel(Channel):
                 self._spawn()
 
     def read(self, env, group, clock):
+        if group == "gpu_procs":
+            t0 = clock.now()
+            with self.lock:
+                procs = self.procs
+            values, fail = {}, {}
+            for target in self.procs_targets:
+                if procs is None or t0 - procs[0] > 3 * PROCS_MS / 1000:
+                    fail[target] = "timeout"
+                else:
+                    values[f"procs:{target}"] = procs[1].get(target, 0)
+            return Snapshot(t0, clock.now(), values, fail)
         t0 = clock.now()
         start, self.last_read = self.last_read, t0
         self._supervise(t0)
@@ -313,4 +379,7 @@ class GpuChannel(Channel):
         return Snapshot(t0, clock.now(), values, fail)
 
     def stop(self):
+        self.procs_stop.set()
+        if self.procs_thread is not None:
+            self.procs_thread.join(timeout=PROBE_TIMEOUT + 1)
         self._kill()

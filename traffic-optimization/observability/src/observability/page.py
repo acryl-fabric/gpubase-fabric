@@ -92,7 +92,7 @@ UNIT = {"GBps": "GB/s", "G_per_s": "G/s", "per_s": "/s", "cores": "코어", "rat
 NAMES = {"cpu_cores": "CPU 사용", "instructions": "명령어", "cycles": "사이클", "llc_miss_mem": "메모리 요청(LLC 미스, 추정)",
          "sm_active": "SM 활동", "sm_occupancy": "SM 점유", "tensor_active": "텐서", "dram_active": "GPU 메모리 활동",
          "gr_engine_active": "엔진 활동", "temperature": "온도", "power": "전력", "sm_clock": "SM 클럭",
-         "mem_clock": "메모리 클럭", "mem_used": "GPU 메모리 사용량","pcie_to_host": "PCIe 장치→호스트(헤더 포함)", "pcie_from_host": "PCIe 호스트→장치(헤더 포함)",
+         "mem_clock": "메모리 클럭", "mem_used": "GPU 메모리 사용량", "processes": "연산 프로세스 수","pcie_to_host": "PCIe 장치→호스트(헤더 포함)", "pcie_from_host": "PCIe 호스트→장치(헤더 포함)",
          "read": "읽기", "write": "쓰기", "rx": "수신", "tx": "송신", "rx_phy": "포트 수신", "tx_phy": "포트 송신",
          "dram_read": "DRAM 읽기", "dram_write": "DRAM 쓰기", "mbm_total": "코어 트래픽 전체(MBM)", "mbm_local": "코어 트래픽 로컬(MBM)",
          "psi_cpu_some": "PSI cpu", "psi_io_some": "PSI io", "psi_memory_some": "PSI memory",

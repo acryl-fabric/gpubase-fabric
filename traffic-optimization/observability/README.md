@@ -59,6 +59,7 @@ RDMA 학습·추론이나 데이터 적재가 느려졌을 때 원인은 노드 
 | `memory` | 소켓별 DRAM 읽기·쓰기 | Intel IMC free-running uncore(perf 이벤트) | 1초 / 0.1초 |
 | `mbm` | L3 도메인별 메모리 대역(로컬·전체, 코어 요청만) | resctrl MBM(마운트돼 있을 때) | 1초 / 0.1초 |
 | `gpu` | PCIe 송수신(헤더 포함), NVLink, SM·텐서·메모리 활동, 온도·전력·클럭·메모리 사용량(한도를 축으로) | DCGM(`dcgmi dmon`) | 0.5초 창 / 0.1초 창 |
+| | GPU를 쓰는 연산 프로세스 수(같은 GPU를 나눠 쓰는 작업은 활동 지표로 잘 안 보인다) | `nvidia-smi --query-compute-apps` | 5초 / 5초 |
 | `task` | 감싼 작업과 그 자식·스레드의 CPU 코어, 명령어·사이클, LLC 미스, 문맥 전환 | perf 이벤트(상속) | `-- 명령`일 때만 |
 
 - 방향: 장치 쪽 값의 `to_host`는 장치 → 호스트(NIC 수신, NVMe 읽기), `from_host`는 호스트 → 장치다. GPU의 `pcie_to_host`는 **GPU에서 나가는** 방향이다(GPUDirect RDMA면 목적지가 NIC일 수 있다).

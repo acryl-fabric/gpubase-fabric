@@ -98,6 +98,9 @@ def strips(topo, columns):
                     col, c = st[m]
                     lim = (c.get("dims") or {}).get("limit")
                     charts.append((title if lim else title.split(" (")[0], lim or top, unit, [(title.split(" (")[0], col, False)]))
+            pc = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] == "processes")
+            if pc:               # 같은 GPU 를 나눠 쓰는 작업 수(시간 분할 간섭은 활동 지표에 거의 안 보인다)
+                charts.append(("연산 프로세스 수", None, "개", [("프로세스", pc[0][0], False)]))
         elif d["kind"] == "nvme":
             io = _series(columns, lambda c: c["target"] == d["id"] and c["metric"] in ("read", "write"))
             if io:

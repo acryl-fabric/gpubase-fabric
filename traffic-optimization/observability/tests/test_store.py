@@ -110,3 +110,23 @@ def test_the_report_has_a_table_and_a_timeline_per_segment(host, tmp_path):
     assert text.count("<table class=sum>") == 3                              # 목록 + 구간마다 요약 표
     assert main(["page", str(out), "--html", str(tmp_path / "again.html")]) == 0     # 사후에 다시 그려도 같다
     assert (tmp_path / "again.html").read_text().count("<h3>구간 ") == 2
+
+
+def test_monitoring_keeps_the_last_30_minutes_by_default_and_keep_is_checked(host, tmp_path, monkeypatch):
+    from test_collect import FakeTime, run
+    h, env, stats = host
+    monkeypatch.setattr(st, "TRIM_SLACK_MS", 2000)
+    c, status = run(env, tmp_path / "k", FakeTime(), duration_s=12, keep_s=3)
+    kept = ticks(tmp_path / "k" / "series.csv")
+    doc = json.load(open(tmp_path / "k" / "run.json"))
+    assert status == "finished" and doc["store"]["trims"] >= 1 and doc["store"]["keep_s"] == 3
+    assert kept[-1] - kept[0] <= 3000 + 2000 and doc["rows"] == len(kept) < doc["store"]["rows_total"]
+    # 명령줄: 기본 1800초, 0 이면 다 남김, 감싼 작업에는 쓰지 않는다
+    assert main(["collect", "--out", str(tmp_path / "d"), "--duration", "1", "--channels", "link", "--no-tools"], env=env) == 0
+    assert json.load(open(tmp_path / "d" / "run.json"))["store"]["keep_s"] == 1800
+    assert main(["collect", "--out", str(tmp_path / "z"), "--duration", "1", "--channels", "link", "--no-tools",
+                 "--keep", "0"], env=env) == 0
+    assert json.load(open(tmp_path / "z" / "run.json"))["store"]["keep_s"] is None
+    assert main(["collect", "--out", str(tmp_path / "x"), "--keep", "60", "--", "true"], env=env) == 2
+    assert main(["collect", "--out", str(tmp_path / "y"), "--keep", "-1"], env=env) == 2
+    assert not (tmp_path / "x").exists() and not (tmp_path / "y").exists()

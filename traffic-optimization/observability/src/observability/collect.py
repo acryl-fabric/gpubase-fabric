@@ -27,6 +27,8 @@
 - --html: 수집 중에는 페이지를 별도 프로세스(page.spawn)가 실행 폴더를 읽어 그린다. 수집 프로세스는 그리지
   않는다(GIL 을 나누면 0.1초 간격에서 틱을 놓친다). 명령을 감싼 실행(작업 프로파일)은 사후에 보는 것이라 수집
   중 페이지를 그리지 않고 끝날 때 보고서 한 장만 쓴다.
+- 보관 한도(--keep, 기본 1800초): 명령을 감싸지 않은 실행은 디스크에 최근 그만큼만 남긴다(약 5분마다 앞을
+  잘라 낸다). 오래 보관하는 일은 실행 폴더가 아니라 외부 시계열 저장소가 맡는다.
 - 구간 표시: 감싼 작업이 PROF_MARK 로 start 를 처음 남기면 그때부터 표시한 구간(앞뒤 --pre·--post 여유)만
   series.csv 에 남는다. 그 전에 쓴 줄은 지운다. 표시가 없으면 작업 전체가 남는다(store.py).
 - `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
@@ -64,6 +66,7 @@ from .task import Task
 
 RUN_SCHEMA = "gpubase-fabric.observation-run/v1alpha1"
 DEFAULT_INTERVAL_MS = {"always": 1000, "profile": 100}
+DEFAULT_KEEP_S = 1800     # 명령을 감싸지 않은 실행(모니터링)은 디스크에 최근 30분만 남긴다
 EVENTS_MAX = 10000
 PAGE_WAIT_S = 30          # 끝낼 때 수집 중 페이지 프로세스를 기다리는 상한
 CHANNELS = {"link": LinkChannel, "rnic": RnicChannel, "pause": PauseChannel, "kernel": KernelChannel,
@@ -126,7 +129,7 @@ class Collector:
 
     def __init__(self, env, out, mode="always", interval_ms=None, duration_s=None, channels=None, tools=True,
                  node=None, argv=None, clock=None, sleep=time.sleep, html=None, html_every_s=10, html_window_s=1800,
-                 on_row=None, max_rows=None, render=None, task=None, pre_s=2.0, post_s=2.0):
+                 on_row=None, max_rows=None, render=None, task=None, pre_s=2.0, post_s=2.0, keep_s=None):
         self.env, self.out, self.mode = env, out, mode
         self.interval_ms = int(interval_ms or DEFAULT_INTERVAL_MS[mode])
         self.duration_s = duration_s
@@ -142,6 +145,7 @@ class Collector:
         self.on_row, self.max_rows = on_row, max_rows
         self.render = render or page.spawn
         self.task, self.pre_s, self.post_s = task, pre_s, post_s
+        self.keep_s = keep_s
         self._render = None          # 수집 중 페이지를 그리는 프로세스
 
     # ------------------------------------------------------------------ 준비
@@ -192,7 +196,8 @@ class Collector:
             write_atomic(os.path.join(self.out, "topology.json"), dumps(self.topo))
             self.write_run_json()
             self.store = RowStore(os.path.join(self.out, "series.csv"), self._line(self.header), self.interval_ms,
-                                  keep_ms=None, pre_ms=round(self.pre_s * 1000), post_ms=round(self.post_s * 1000))
+                                  keep_ms=round(self.keep_s * 1000) if self.keep_s else None,
+                                  pre_ms=round(self.pre_s * 1000), post_ms=round(self.post_s * 1000))
             self.events = Events(os.path.join(self.out, "events.jsonl"))
         for ch in self.channels:
             ch.start(env, self.clock)
@@ -468,6 +473,13 @@ def cmd_collect(args, env=None):
     if args.pre < 0 or args.post < 0:
         print("--pre, --post 는 0 이상이어야 한다", file=sys.stderr)
         return 2
+    if command and args.keep is not None:
+        print("명령을 감싸면 --keep 대신 작업이 표시한 구간(PROF_MARK)만, 표시가 없으면 작업 전체를 남긴다", file=sys.stderr)
+        return 2
+    if args.keep is not None and args.keep < 0:
+        print("--keep 은 0 이상이어야 한다(0 = 다 남김)", file=sys.stderr)
+        return 2
+    keep_s = None if command else (DEFAULT_KEEP_S if args.keep is None else (args.keep or None))
     mode = args.mode or ("profile" if command else "always")
     argv = list(getattr(args, "argv", None) or [])
     if args.redact_cmd and "--" in argv:
@@ -487,7 +499,7 @@ def cmd_collect(args, env=None):
     c = Collector(env, args.out, mode=mode, interval_ms=round(args.interval * 1000) if args.interval else None,
                   duration_s=args.duration, channels=names, tools=not args.no_tools, node=args.node,
                   argv=argv, clock=clock, html=args.html, html_every_s=args.html_every,
-                  html_window_s=args.html_window, task=task, pre_s=args.pre, post_s=args.post)
+                  html_window_s=args.html_window, task=task, pre_s=args.pre, post_s=args.post, keep_s=keep_s)
     old = {s: signal.signal(s, c.stop) for s in (signal.SIGTERM,)}
     try:
         status = c.run()

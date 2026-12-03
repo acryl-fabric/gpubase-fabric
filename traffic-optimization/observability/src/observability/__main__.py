@@ -127,6 +127,8 @@ def parser():
     c.add_argument("--pre", type=float, default=2.0, metavar="SEC", help="명령을 감쌀 때 작업 전 기준 구간(기본 2초)")
     c.add_argument("--post", type=float, default=2.0, metavar="SEC", help="명령을 감쌀 때 작업이 끝난 뒤 더 모으는 구간(기본 2초)")
     c.add_argument("--redact-cmd", action="store_true", help="run.json 에 감싼 명령을 남기지 않는다")
+    c.add_argument("--keep", type=float, metavar="SEC", help="명령을 감싸지 않을 때 디스크에 남길 최근 구간(기본 1800초, "
+                   "0 = 다 남김). 감싼 작업은 표시한 구간(PROF_MARK)만 남긴다")
     c.add_argument("command", nargs=argparse.REMAINDER, metavar="-- 명령 [인자...]",
                    help="이 명령을 감싸 실행하며 모은다. 작업이 끝나면 --post 뒤에 끝내고, 작업의 종료 코드를 돌려준다")
     c.set_defaults(func=_collect)

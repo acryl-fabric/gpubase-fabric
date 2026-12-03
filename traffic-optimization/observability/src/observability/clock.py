@@ -22,9 +22,13 @@ MIN_INTERVAL_MS = 10
 
 class Clock:
     def __init__(self, monotonic=time.monotonic, wall=time.time):
-        self._monotonic = monotonic
+        self._monotonic, self._wall = monotonic, wall
         self.mono0 = monotonic()
         self.wall0 = wall()
+
+    def skew_ms(self):
+        """지금 벽시계 − 단조 시계로 만든 UTC(ms). 시작 뒤 NTP 가 벽시계를 옮긴 만큼."""
+        return int(round(self._wall() * 1000)) - self.utc_ms(self.now())
 
     def now(self):
         """단조 시각(초)."""

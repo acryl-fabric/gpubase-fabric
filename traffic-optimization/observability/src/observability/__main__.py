@@ -160,10 +160,13 @@ def parser():
     s.add_argument("--out", metavar="FILE", help="쓸 파일(기본 DIR/summary.json, '-' 이면 표준 출력)")
     s.set_defaults(func=_summarize)
 
-    m = sub.add_parser("mark", help="구간 표시 남기기", description="감싼 작업 안에서 구간 표시를 남긴다(환경 변수 PROF_MARK 의 "
-                       "파일에 한 줄). 감싸지 않고 돌리면 아무것도 하지 않는다")
-    m.add_argument("kind", choices=("start", "end", "mark"), help="start·end = 구간의 시작·끝(같은 이름끼리 짝), mark = 한 시점")
-    m.add_argument("name", help="이름(쉼표·따옴표 없이)")
+    m = sub.add_parser("mark", help="구간 표시·진행량 남기기", description="작업 안에서 구간 표시나 진행량을 남긴다(환경 변수 "
+                       "PROF_MARK 의 파일에 한 줄). PROF_MARK 가 없으면 아무것도 하지 않는다")
+    m.add_argument("kind", choices=("start", "end", "mark", "progress"),
+                   help="start·end = 구간의 시작·끝(같은 이름끼리 짝), mark = 한 시점, progress = 누적 진행량(값 필요)")
+    m.add_argument("name", help="이름(쉼표·따옴표 없이). 작업이 여럿이면 작업/단계")
+    m.add_argument("value", nargs="?", type=float, help="수(progress 는 지금까지의 누적: 스텝·샘플·바이트 등)")
+    m.add_argument("--unit", metavar="U", help="value 의 단위(예: steps)")
     m.add_argument("--file", metavar="FILE", help="표시 파일(기본 $PROF_MARK)")
     m.set_defaults(func=_mark)
     return ap

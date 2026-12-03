@@ -72,7 +72,7 @@ class RowStore:
     # ------------------------------------------------------------------ 표시
     def on_marks(self, entries):
         """새 표시들(시각 순) → 구간 상태. start 가 처음이면 구간 모드로 바꾸고 그때까지 쓴 줄을 지운다."""
-        for t, kind, name in entries:
+        for t, kind, name, *_ in entries:
             if kind == "start" and name not in self.open:
                 if not self.segments_only:
                     self.segments_only = True

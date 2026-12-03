@@ -83,7 +83,8 @@ def test_always_mode_writes_a_run_folder(host, tmp_path):
     out = tmp_path / "run1"
     c, status = run(env, out, ft, duration_s=10)
     assert status == "finished"
-    assert sorted(os.listdir(out)) == ["events.jsonl", "run.json", "series.csv", "topology.json"]   # .lock 은 지웠다
+    assert sorted(os.listdir(out)) == ["events.jsonl", "marks.csv", "run.json", "series.csv",      # .lock 은 지웠다
+                                       "topology.json"]
     r = rows(out)
     assert len(r) == 10
     assert [int(x["tick_ms"]) for x in r] == [1_800_000_002_000 + 1000 * i for i in range(10)]

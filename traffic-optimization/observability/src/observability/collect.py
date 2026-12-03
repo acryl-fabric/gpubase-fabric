@@ -31,7 +31,10 @@
   잘라 낸다). 오래 보관하는 일은 실행 폴더가 아니라 외부 시계열 저장소가 맡는다.
 - 구간 표시: 감싼 작업이 PROF_MARK 로 start 를 처음 남기면 그때부터 표시한 구간(앞뒤 --pre·--post 여유)만
   series.csv 에 남는다. 그 전에 쓴 줄은 작업 전 기준 구간(--pre)만 남기고 지운다. 표시가 없으면 작업 전체가
-  남는다(store.py).
+  남는다(store.py). 감싸지 않은 실행도 marks.csv 를 만들어 경로를 알려 준다. 같이 도는 작업들이 그 파일에
+  구간·진행량을 남겨도 저장 방식(최근 --keep)은 바뀌지 않는다(marks.py).
+- run.json 의 clock.wall_minus_series_ms: 쓸 때의 벽시계 − 행 시각(단조 시계 기준). 표시는 벽시계로 적으므로
+  NTP 가 벽시계를 옮겼으면 이만큼 어긋난다.
 - `-- 명령`(task.Task): 기준 구간(pre) → 작업 → 끝난 뒤 꼬리 구간(post) 만큼 모으고 끝낸다. 작업의 시작·끝·
   종료 코드는 run.json 의 task 에. 수집이 먼저 끝나면(SIGTERM, Ctrl-C) 작업을 끝낸다.
 """
@@ -42,6 +45,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import time
 import uuid
 
@@ -156,12 +160,15 @@ class Collector:
             self.claimed = True
         env = self.env
         self.marks = None
-        if self.task is not None and self.out is not None:   # 작업이 구간 표시를 남길 파일(머리줄만)
+        if self.out is not None:          # 작업이 구간 표시·진행량을 남길 파일(머리줄만)
             mp = os.path.abspath(os.path.join(self.out, marks.FILE))
             with open(mp, "w", encoding="utf-8") as f:
                 f.write(marks.HEADER)
             self.marks = marks.Reader(mp)
-            self.task.env[marks.ENV] = mp
+            if self.task is not None:
+                self.task.env[marks.ENV] = mp
+            else:                         # 상시: 저장 방식은 그대로, 같이 도는 작업이 표시를 남길 수 있다
+                print(f"작업 표시 파일: PROF_MARK={mp}", file=sys.stderr)
         if self.task is not None:
             self.task.spawn()          # 작업 카운터를 붙일 수 있게 pid 를 먼저 정한다(신호 전까지 실행하지 않는다)
         self.topo = tp.build(env, node=self.node)
@@ -215,8 +222,10 @@ class Collector:
             "availability": self.availability, "columns": self.columns.dictionary(),
             "events_dropped": getattr(getattr(self, "events", None), "dropped", {}),
             **({"task": self.task.as_dict(), "pre_s": self.pre_s, "post_s": self.post_s} if self.task is not None else {}),
-            **({"marks": {"file": marks.FILE, "env": marks.ENV, "bad_lines": self.marks.bad}}
+            **({"marks": {"file": marks.FILE, "env": marks.ENV, "bad_lines": self.marks.bad,
+                          "segments_only_storage": self.task is not None}}
                if getattr(self, "marks", None) is not None else {}),
+            "clock": {"wall_minus_series_ms": self.clock.skew_ms()} if hasattr(self.clock, "skew_ms") else {},
         }
 
     def write_run_json(self, ended_ms=None):
@@ -290,7 +299,7 @@ class Collector:
                 if first is None:
                     first = tick_ms
                 row = self.tick(tick_ms, skipped, prev)
-                if self.marks is not None:
+                if self.marks is not None and self.task is not None:     # 상시는 끝날 때 한 번만 읽는다
                     new = self.marks.new()
                     if new:
                         self.store.on_marks(sorted(new))
@@ -458,7 +467,6 @@ class Collector:
 def cmd_collect(args, env=None):
     from .hostenv import HostEnv
     env = env or HostEnv()
-    import sys
     names = args.channels.split(",") if args.channels else None
     for n in names or []:
         if n not in CHANNELS:

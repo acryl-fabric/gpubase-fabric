@@ -81,7 +81,9 @@ def windows(co, victim, known, cfg, frm=None, to=None):
     out = []
     if frm is not None:
         a, b = frm, to
-        segs = [(None, a, b, False, False)]
+        vs = [x for x in co.segments if x.job == victim and min(b, x.end_ms) > max(a, x.start_ms)]
+        best = max(vs, key=lambda x: min(b, x.end_ms) - max(a, x.start_ms)) if vs else None   # 가장 많이 겹친 피해 단계
+        segs = [(best, a, b, False, False)]
     else:
         segs = [(s, s.start_ms, s.end_ms, s.open, s.truncated) for s in co.segments if s.job == victim]
     others = [s for s in co.segments if s.job in known and s.job != victim]
@@ -161,7 +163,10 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
             elif s.rule == "abs":
                 conds.append(("signal", val >= s.threshold))
             elif s.rule == "rel":
-                conds.append(("signal", None if base is None else (val >= s.threshold * base and val >= s.minimum)))
+                if base is not None and base > 0:
+                    conds.append(("signal", val >= s.threshold * base and val >= s.minimum))
+                else:                                           # 혼자 기준이 0·없음: 배수를 쓸 수 없다
+                    conds.append(("signal", val >= s.minimum if s.minimum > 0 else None))
             elif s.rule == "gt_base":
                 conds.append(("signal", None if base is None else val > base))
         if exp_sum and spec and exp_sum >= cfg["squeeze_min"] * spec:
@@ -308,7 +313,7 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
             if r["compression"] is not None and r["compression"] <= cfg["squeeze"] and (r["util"] or 0) < cfg["under_cap"]:
                 r["why"].append("상한 아래에서 눌림")
                 for nb in res.neighbors:
-                    if nb in by and nb not in first:
+                    if nb in by and nb not in first and by[nb][1]["uses"] is not False:   # 피해가 안 쓰는 이웃은 빼기
                         first.append(nb)
                         why[nb] = f"같은 경로({r['name']} 상한 아래 눌림)"
     for rid, w in why.items():

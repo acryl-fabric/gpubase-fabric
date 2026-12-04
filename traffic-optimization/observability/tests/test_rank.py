@@ -154,3 +154,65 @@ def test_cli_rank_json_and_table(tmp_path, capsys):
     assert "먼저 볼 묶음(단독)" in text and "관측 자원으로 설명 안 됨" in text and os.path.exists(out)
     assert main(["rank", pj, co, "--victim", "V", "--out", pj]) == 2               # 입력을 덮지 않는다
     assert main(["rank", pj, co, "--victim", "V", "--from", str(tick(20))]) == 2   # --to 없음
+
+
+def _nvme_case(tmp_path, solo_qd):
+    v = alone(str(tmp_path / "V"), "V", {"nvme_r": 1.2, "nvme_qd": solo_qd, "nvme_iops": 1000.0}, rate=10.0)
+    n = alone(str(tmp_path / "N"), "N", {"nvme_r": lambda k, t: 1.5 if k >= 10 else 0.0}, cpus="40-47")
+    blocks = [("N", 10, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks, {"nvme_r": during(blocks, 1.2, {"N": 2.4}),
+                                                   "nvme_qd": during(blocks, 0.6, {"N": 2.4}), "nvme_iops": 1000.0},
+               n=70, vrate=lambda i: during(blocks, 10.0, {"N": 7.0})(i, None))
+    w = _by_active(rank(predict([v, n]), co, "V"), "N")[0]
+    return w, {r["kind"] + r["direction"]: r for r in w["rows"]}["nvmeread"]
+
+
+def test_nvme_latency_over_solo_baseline_is_a_signal(tmp_path):
+    w, row = _nvme_case(tmp_path, 0.6)                                   # 지연 0.6 → 2.4 ms, 4배
+    assert row["exposure"] == 1.0 and row["met_s"].get("signal")
+    assert w["first"]["resources"] == [row["resource"]]
+
+
+def test_zero_solo_baseline_does_not_make_every_latency_a_signal(tmp_path):
+    # 피해가 혼자 때 지연 0(큐가 빔)이면 "기준의 1.5배"를 쓸 수 없다 → 신호는 미상, 노출도로 세지 않는다
+    w, row = _nvme_case(tmp_path, 0.0)
+    assert not row["met_s"].get("signal") and row["tier"] == "관측 부족"
+    assert row["resource"] not in w["first"]["resources"]
+
+
+def test_neighbour_the_victim_does_not_use_is_not_added(tmp_path):
+    from observability.resources import Resource
+    from observability.rank import Meas, decide
+    cfg = dict(predict.__globals__["DEFAULTS"])
+
+    def res(rid, kind, nb=(), cols=("x",), additive=True):
+        return Resource(rid, kind, rid, "node", "read", tuple({"col": c} for c in cols), "", 10.0, "t", "p", None, (),
+                        nb, additive, False, False, (), (), ())
+    a, b = res("A", "nvme", nb=("B",)), res("B", "nvme", nb=("A",))
+    n = 20
+    meas = {"A": Meas([6.0] * n, [], [True] * n, {"util": n}, [0.3] * n, None, None),
+            "B": Meas([0.0] * n, [], [False] * n, {}, [0.0] * n, None, None)}
+    v_items = {"A": {"p50": 3.0, "p95": 3.0, "active": 1.0, "spec_GBps": 10.0, "background": 0.0},
+               "B": {"p50": 0.0, "p95": 0.0, "active": 0.0, "spec_GBps": 10.0, "background": 0.0}}
+    k_items = {"A": [{"p50": 5.0, "p95": 5.0}], "B": [{"p50": 0.0, "p95": 0.0}]}
+    rows, first, _ = decide([a, b], meas, v_items, k_items, None, [], cfg, "K")
+    by = {r["resource"]: r for r in rows}
+    assert by["A"]["compression"] == pytest.approx(0.75) and "상한 아래에서 눌림" in by["A"]["why"]
+    assert first["resources"] == ["A"] and by["B"]["tier"] == "피해가 거의 안 씀"
+
+
+def test_from_to_window_takes_the_overlapping_victim_phase(tmp_path):
+    # 피해 작업의 단계가 둘(warmup·run)이면 --from/--to 와 가장 많이 겹친 단계를 쓴다
+    from runfab import make_run
+    from contention_fab import TOPO, fields
+    marks = [(tick(0), "start", "V/warmup"), (tick(9), "end", "V/warmup"), (tick(10), "start", "V/run"),
+             (tick(59), "end", "V/run")] + [(tick(i), "progress", "V/run", 10.0 * (i - 10), "steps") for i in range(10, 60)]
+    task = {"start_ms": tick(0), "end_ms": tick(59), "placement": {"samples": 10, "affinity_sets": [
+        {"cpus": "32-39", "cpu_s": 100.0, "cores": 1.5}]}}
+    v = make_run(str(tmp_path / "V"), fields({"g0_out": lambda k, t: 1.0 if k < 10 else 15.8}, task=True), n=60,
+                 marks=marks, topo=TOPO, task=task, mode="profile")
+    blocks = [("X", 20, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks, {"g0_out": during(blocks, 15.8, {"X": 29.6})}, n=70,
+               vrate=lambda i: during(blocks, 10.0, {"X": 6.0})(i, None))
+    w = rank(predict([v]), co, "V", frm=tick(20), to=tick(60))["windows"][0]
+    assert w["victim_phase"] == "run" and w["first"]["resources"] == [GOUT]

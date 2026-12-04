@@ -141,8 +141,10 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
     bg_ok = (v_item or {}).get("background_known", True) and bg is not None
     spec = res.spec_GBps
     exp_sum = None
-    if res.additive and w["mode"] == "K" and v_p50 is not None and bg_ok:
-        exp_sum = (bg or 0.0) + v_p50 + sum((it or {}).get("p50") or 0.0 for it in k_items)
+    k_use = [it for it in k_items if it and ((it.get("p95") or 0) >= cfg["share_known"] * spec if spec
+                                         else (it.get("p95") or 0) >= cfg["nospec_min_GBps"])]
+    if res.additive and w["mode"] == "K" and v_p50 is not None and bg_ok and k_use:
+        exp_sum = (bg or 0.0) + v_p50 + sum((it or {}).get("p50") or 0.0 for it in k_items)   # 아는 작업이 쓸 때만
     flags, kinds, other = [], {}, []
     for i in range(nb):
         x = obs[i] if i < len(obs) else None

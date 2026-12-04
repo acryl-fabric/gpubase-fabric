@@ -275,3 +275,10 @@ def test_without_spec_noise_level_use_is_not_use(tmp_path):
     w = _by_active(rank(predict([v, m]), co, "V"), "M")[0]
     rows = {r["resource"]: r for r in w["rows"]}
     assert rows[D0]["tier"] == "피해가 거의 안 씀" and w["first"]["resources"] == [D1]
+
+
+def test_squeeze_needs_a_known_job_on_that_resource(tmp_path):
+    # 아는 동시 작업(EXT)이 GPU0 링크를 쓰지 않으면, 피해가 느려져 덜 쓴 것은 눌림이 아니다
+    w = _by_active(rank(predict(list(_alones(tmp_path))), _corun(tmp_path), "V"), "EXT")[0]
+    row = {r["resource"]: r for r in w["rows"]}[GOUT]
+    assert "squeeze" not in row["met_s"] and row["compression"] is None

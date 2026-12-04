@@ -169,7 +169,7 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
                     conds.append(("signal", val >= s.minimum if s.minimum > 0 else None))
             elif s.rule == "gt_base":
                 conds.append(("signal", None if base is None else val > base))
-        if exp_sum and spec and exp_sum >= cfg["squeeze_min"] * spec:
+        if exp_sum and (exp_sum >= cfg["squeeze_min"] * spec if spec else exp_sum > 0.01):   # 사양 없이도 수요 합과 비교
             conds.append(("squeeze", None if x is None else x < cfg["squeeze"] * exp_sum))
         vals = [c for _, c in conds]
         if any(c is True for c in vals):
@@ -236,17 +236,23 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                "spec_GBps": res.spec_GBps, "spec_source": res.spec_source, "rated_GBps": res.rated_GBps,
                "scope": res.scope, "columns": [c["col"] for c in res.cols], "notes": list(res.notes), "why": []}
         row["uses"] = _uses_row(res, v_item, v_cpu, cfg)
-        if res.cols and o50 is not None and res.spec_GBps and res.additive:
-            row["util"] = o50 / res.spec_GBps
-            p95 = sorted(obs)[min(len(obs) - 1, int(round(0.95 * (len(obs) - 1))))]
-            row["util_p95"] = p95 / res.spec_GBps
-            vp, bg = (v_item or {}).get("p50"), (v_item or {}).get("background") if res.background else 0.0
-            if vp is not None and bg is not None and (v_item or {}).get("background_known", True):
-                row["residual"] = (o50 - bg - vp) / res.spec_GBps
-                if m.scale is not None:
-                    row["residual_scaled"] = (o50 - bg - vp * m.scale) / res.spec_GBps
-            k_use = [it for it in k_items if it and (it.get("p95") or 0) >= cfg["share_known"] * res.spec_GBps]
-            if mode == "K" and vp is not None and bg is not None and k_use:     # 공유하는 자원에서만(아니면 피해 감속일 뿐)
+        vp, bg = (v_item or {}).get("p50"), (v_item or {}).get("background") if res.background else 0.0
+        bg_ok = bg is not None and (v_item or {}).get("background_known", True)
+        if res.cols and o50 is not None and res.additive:
+            sp = res.spec_GBps
+            if sp:
+                row["util"] = o50 / sp
+                p95 = sorted(obs)[min(len(obs) - 1, int(round(0.95 * (len(obs) - 1))))]
+                row["util_p95"] = p95 / sp
+                if vp is not None and bg_ok:
+                    row["residual"] = (o50 - bg - vp) / sp
+                    if m.scale is not None:
+                        row["residual_scaled"] = (o50 - bg - vp * m.scale) / sp
+            else:
+                row["notes"].append("사양 미상: 사용률·잔차 없이 수요 눌림만")
+            k_use = [it for it in k_items if it and ((it.get("p95") or 0) >= cfg["share_known"] * sp if sp
+                                                     else (it.get("p95") or 0) > 0.01)]
+            if mode == "K" and vp is not None and bg_ok and k_use:      # 공유하는 자원에서만(아니면 피해 감속일 뿐)
                 es = bg + vp + sum((it or {}).get("p50") or 0.0 for it in k_items)
                 row["compression"] = o50 / es if es > 0 else None
         reason = _shared_known(res, k_items, k_cpus, v_cpu, cfg) if mode == "K" else ""
@@ -317,7 +323,8 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                 why[r["resource"]] = "위치 신호"
         for rid in list(first):
             res, r = by[rid]
-            if r["compression"] is not None and r["compression"] <= cfg["squeeze"] and (r["util"] or 0) < cfg["under_cap"]:
+            if r["compression"] is not None and r["compression"] <= cfg["squeeze"] and r["util"] is not None \
+                    and r["util"] < cfg["under_cap"]:
                 r["why"].append("상한 아래에서 눌림")
                 for nb in res.neighbors:
                     if nb in by and nb not in first and by[nb][1]["uses"] is not False:   # 피해가 안 쓰는 이웃은 빼기

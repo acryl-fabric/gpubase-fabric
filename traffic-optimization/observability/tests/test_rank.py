@@ -244,3 +244,18 @@ def test_pause_time_of_any_priority_is_a_port_level_cue(tmp_path):
     sig = line["signals"][0]
     assert "포트 단서" in sig["name"] and sig["max"] == pytest.approx(6.0)
     assert line["met_s"].get("signal") and LINE in w["first"]["resources"]
+
+
+def test_memory_without_spec_still_shows_squeezed_demand(tmp_path):
+    # 소켓 메모리 사양(spec.json)이 없으면 사용률은 못 내도 혼자 수요 합 대비 눌림은 낸다
+    DR = "n1/dram:socket:1"
+    v = alone(str(tmp_path / "V"), "V", {"dram1_r": lambda k, t: 20.0 if k >= 10 else 1.0}, rate=10.0)
+    m = alone(str(tmp_path / "M"), "M", {"dram1_r": lambda k, t: 30.0 if k >= 10 else 1.0}, cpus="40-47")
+    blocks = [("M", 10, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks, {"dram1_r": during(blocks, 20.0, {"M": 38.0})},
+               n=70, vrate=lambda i: during(blocks, 10.0, {"M": 8.0})(i, None))
+    w = _by_active(rank(predict([v, m]), co, "V"), "M")[0]
+    row = {r["resource"]: r for r in w["rows"]}[DR]
+    assert row["util"] is None and row["compression"] == pytest.approx(38.0 / (1.0 + 19.0 + 29.0), rel=0.01)
+    assert row["eligible"] and row["met_s"] == {"squeeze": row["bins"]} and w["first"]["resources"] == [DR]
+    assert "사양 미상" in " ".join(row["notes"]) and "상한 아래에서 눌림" not in row["why"]

@@ -18,8 +18,8 @@ python -m observability predict RUN [RUN ...] [--name A,B] [--spec FILE] [--conf
 - 자원 사용(단계마다): 1초 칸 값(배경 뺌, 0 아래는 0)의 p50·p95·max·평균, 위치 신호의 기준값(칸 중앙값).
   CPU 는 작업 배치에서 실제로 일한 CPU 집합(CPU 시간의 5% 이상)과 작업 코어 수 p50.
 - "쓴다"의 기준은 그 노드의 유휴 잡음이다(사양 비율이 아니다). 잡음 = 유휴 칸의 p99 − 중앙값(카운터 해상도
-  noise_min_GBps 아래로는 내리지 않음). 잡음은 `--idle` 로 준 그 노드의 유휴 상시 실행에서(앞뒤 idle_trim_ms 뺌),
-  없으면 그 실행의 작업 전 기준 구간에서 잰다. 문턱 = 유휴 중앙값(배경을 뺀 자원은 0) + noise_mult × 잡음.
+  noise_min_GBps 아래로는 내리지 않음). 잡음은 `--idle` 로 준 그 노드의 유휴 상시 실행에서(앞뒤 idle_trim_ms 뺌,
+  같은 노드에 여럿이면 실행마다 잰 중앙값·잡음의 중앙값), 없으면 그 실행의 작업 전 기준 구간에서 잰다. 문턱 = 유휴 중앙값(배경을 뺀 자원은 0) + noise_mult × 잡음.
   단계 p95 가 문턱을 넘으면 그 자원을 쓴다. 활동 시간 = 문턱을 넘은 칸 비율.
 - 경합 자원 목록: 같은 노드의 같은 자원을 둘 이상의 작업이 쓰면(위 기준) 작업마다
   가장 큰 단계의 p50·p95 를 더하고 배경을 한 번 더해 사양과 비교한다(단계 정렬을 모르므로 동시 최악치). 표기는
@@ -300,10 +300,13 @@ def predict(paths, names=None, spec_path=None, cfg=None, idle_paths=()):
     idles, idle_runs = {}, []
     for ip in idle_paths or ():
         node, nz = idle_noise(ip, cfg)
-        if node in idles:
-            raise ValueError(f"유휴 실행이 같은 노드({node})에 둘이다")
-        idles[node] = nz
-        idle_runs.append({"path": os.path.abspath(ip), "node": node, "resources": len(nz)})
+        for rid, v in nz.items():
+            idles.setdefault(node, {}).setdefault(rid, []).append(v)
+        idle_runs.append({"path": os.path.abspath(ip), "node": node, "resources": len(nz),
+                          "noise": {rid: {"median": m, "noise": n} for rid, (m, n) in nz.items()}})
+    # 같은 노드의 유휴 실행이 여럿이면 자원마다 중앙값과 잡음을 각각 실행들의 중앙값으로(한 번의 우연한 활동에 덜 흔들리게)
+    idles = {node: {rid: (_q([m for m, _ in v], 0.5), _q([n for _, n in v], 0.5)) for rid, v in per.items()}
+             for node, per in idles.items()}
     for k, p in enumerate(paths):
         run = RunIn(p)
         spec, note = load_spec(spec_path, run.node) if spec_path else ({}, None)

@@ -133,3 +133,20 @@ def test_no_marks_uses_task_window_and_name(tmp_path):
                  task={"start_ms": tick(5), "end_ms": tick(29)})
     p = predict([d], names=["W"])
     assert list(p["jobs"]) == ["W"] and p["jobs"]["W"][0]["phase"] == ""
+
+
+def test_several_idle_runs_of_a_node_use_the_median_noise(tmp_path):
+    # 세 번 잰 유휴 가운데 한 번만 시끄러우면(다른 활동) 중앙값은 조용한 두 번 쪽이다
+    from runfab import make_run
+    from contention_fab import TOPO, fields
+    quiet = lambda i, t: 0.2 + (i % 5) * 0.05                       # 잡음 약 0.1
+    loud = lambda i, t: 0.2 + (i % 5) * 2.0                         # 잡음 약 4
+    idles = [make_run(str(tmp_path / f"idle{k}"), fields({"dram1_r": f}), n=60, topo=TOPO)
+             for k, f in enumerate((quiet, loud, quiet))]
+    v = alone(str(tmp_path / "V"), "V", {"dram1_r": lambda k, t: 1.5 if k >= 10 else 0.2}, rate=10.0)
+    p = predict([v], idle_paths=idles)
+    it = p["jobs"]["V"][0]["resources"]["n1/dram:socket:1"]
+    assert it["noise_GBps"] == pytest.approx(0.1, abs=0.02) and uses(it, DEFAULTS)
+    assert len(p["idle"]) == 3 and p["idle"][1]["noise"]["n1/dram:socket:1"]["noise"] == pytest.approx(4.0, abs=0.3)
+    one_loud = predict([v], idle_paths=idles[1:2])["jobs"]["V"][0]["resources"]["n1/dram:socket:1"]
+    assert not uses(one_loud, DEFAULTS)                             # 시끄러운 한 번만 쓰면 1.3 GB/s 사용이 잡음 안

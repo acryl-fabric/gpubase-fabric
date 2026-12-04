@@ -119,7 +119,7 @@
 | `config` | 실제로 쓴 문턱(기본값 + `--config`) |
 | `spec` | `--spec` 파일 경로와 주석(다른 노드의 사양이라 쓰지 않음 등) |
 | `runs` | 입력 실행마다 `path`, `run_id`, `node`, `mode`, `interval_ms`, `skew_known`(표시 시각 보정 가능), `live`(수집 중), `bad_marks`, `jobs` |
-| `idle` | (`--idle`) 유휴 상시 실행마다 `path`, `node`, 잡음을 잰 자원 수 |
+| `idle` | (`--idle`) 유휴 상시 실행마다 `path`, `node`, 잡음을 잰 자원 수, `noise`(자원마다 그 실행의 `median`·`noise`). 같은 노드의 실행이 여럿이면 판단에는 실행들의 중앙값을 쓴다 |
 | `resources` | 자원 행 id → `name`, `kind`(`gpu_link`, `nic_line`, `nic_pcie`, `dram`, `nvme`, `cpu`, `gpu_compute`), `location`(`net`·`pcie`·`node`), `direction`, `additive`(수요를 더하나), `pressure`(신호가 압박 단서일 뿐), `spec_GBps`·`spec_source`·`spec_kind`(물리 상한), `rated_GBps`(조건 붙은 정격), `scope`, `neighbors`(같은 경로), `borrow`(사용·공유를 빌려 오는 행), `notes`, `background`, `signals` |
 | `jobs` | 작업 이름 → 단계 목록. 단계마다 `phase`, `instance`(같은 이름의 몇 번째), `start_ms`·`end_ms`(행 시각), `window`(앞뒤를 뺀 분석 창), `open`, `truncated`, `duration_s`, `progress`(`name`, `rate_per_s`, `unit`, `points`, `notes`), `resources`, `cpu` |
 | `jobs[].resources[id]` | 1초 칸 값(배경 뺌)의 `p50`·`p95`·`max`·`mean`, `n_bins`·`bins`, `spread`(긴 창을 펼친 칸 포함), `background`·`background_known`, `signal_base`(위치 신호의 칸 중앙값), `columns`(분자 열). **"쓴다"의 기준**: `idle_median`·`noise_GBps`(유휴 칸의 중앙값과 p99 − 중앙값, 해상도 `noise_min_GBps` 아래로 안 내림), `noise_source`(`idle_run` = `--idle` 실행, `pre_window` = 작업 전 기준 구간에서 시작 직전 1초를 뺀 것, `none`), `use_threshold_GBps`(유휴 중앙값(배경을 뺀 자원은 0) + `noise_mult` × 잡음). `p95`가 이 문턱을 넘으면 쓴다. `active` = 문턱을 넘은 칸 비율 |

@@ -184,8 +184,8 @@ def parser():
     pd.add_argument("runs", nargs="+", metavar="RUN", help="작업 하나씩 혼자 돌린 collect 실행 폴더(1개 이상)")
     pd.add_argument("--name", metavar="A,B,...", help="실행 순서대로 작업 이름(표시가 없거나 이름을 바꿀 때)")
     pd.add_argument("--spec", metavar="FILE", help="관리자가 준 사양(spec.json: 소켓 메모리, NVMe 정격 등)")
-    pd.add_argument("--idle", metavar="RUN", action="append", help="작업 없이 돌린 상시 실행(노드마다 하나, 여러 번 줄 수 있다). "
-                    "'쓴다'의 기준(유휴 잡음)을 여기서 잰다. 없으면 각 실행의 작업 전 기준 구간에서")
+    pd.add_argument("--idle", metavar="RUN", action="append", help="작업 없이 돌린 상시 실행(여러 번 줄 수 있다. 같은 노드에 "
+                    "여럿이면 실행마다 잰 잡음의 중앙값). '쓴다'의 기준(유휴 잡음)을 여기서 잰다. 없으면 각 실행의 작업 전 기준 구간에서")
     pd.add_argument("--config", metavar="FILE", help="문턱 설정(JSON). 기본값을 덮는다")
     pd.add_argument("--out", metavar="FILE", help="쓸 파일(기본 prediction.json, '-' 이면 표준 출력에 JSON 만)")
     pd.set_defaults(func=_predict)

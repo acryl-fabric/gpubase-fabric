@@ -16,10 +16,10 @@ python -m observability predict RUN [RUN ...] [--name A,B] [--spec FILE] [--conf
 - 배경: 첫 구간(없으면 작업) 시작 전 기준 구간(최대 baseline_max_ms)의 칸 중앙값. 배경이 있는 자원(소켓 메모리)만
   빼고, 기준 칸이 3개 미만이면 미상(0 으로 두지 않는다).
 - 자원 사용(단계마다): 1초 칸 값(배경 뺌, 0 아래는 0)의 p50·p95·max·평균, 활동 시간(사양의 dep_min 이상인 칸
-  비율, 사양이 없으면 0.01 GB/s 초과), 위치 신호의 기준값(칸 중앙값). CPU 는 작업 배치에서 실제로 일한 CPU
+  비율, 사양이 없으면 nospec_min_GBps 이상), 위치 신호의 기준값(칸 중앙값). CPU 는 작업 배치에서 실제로 일한 CPU
   집합(CPU 시간의 5% 이상)과 작업 코어 수 p50.
 - 경합 자원 목록: 같은 노드의 같은 자원을 둘 이상의 작업이 쓰면(어느 단계든 p95 ≥ share_known × 사양) 작업마다
-  가장 큰 단계의 p50·p95 를 더하고 배경을 한 번 더해 사양과 비교한다(단계 정렬을 모르므로 동시 최악치). 표기는
+  가장 큰 단계의 p50·p95 를 더하고(사양이 없으면 p95 ≥ nospec_min_GBps 일 때 쓰는 것으로 본다) 배경을 한 번 더해 사양과 비교한다(단계 정렬을 모르므로 동시 최악치). 표기는
   "단독 분위수의 합"이지 겹친 부하의 분위수가 아니다. 등급: candidate(합 p50 / 기준 ≥ candidate, 기준은 정격이
   있으면 정격, 없으면 물리 상한), below_threshold, spec_unknown. CPU·GPU 연산은 더하지 않고 not_additive 로
   누가 함께 쓸 수 있는지만(CPU 는 일한 집합의 겹침 = 배치상 공유 가능성).
@@ -44,7 +44,7 @@ DEFAULTS = {
     "dep_min": 0.05, "active_min": 0.10, "share_known": 0.02, "share_unknown": 0.05, "candidate": 0.8,
     "busy": 0.7, "squeeze": 0.85, "squeeze_min": 0.5, "co_margin": 0.25, "top_min": 0.10, "min_bins": 10,
     "under_cap": 0.9, "signal_top": 0.5, "assoc_min_bins": 5, "hint_util": 0.5, "flag_exposure": 0.5,
-    "corun_trim_start_ms": 5000, "corun_trim_end_ms": 1000, "min_recovery_den": 0.02,
+    "corun_trim_start_ms": 5000, "corun_trim_end_ms": 1000, "min_recovery_den": 0.02, "nospec_min_GBps": 1.0,
     "nic_stall_pct": 10.0, "pause_time_pct": 1.0, "nvme_latency_rel": 1.5, "psi_cpu_pct": 5.0, "psi_cpu_rel": 3.0,
 }
 ACTIVE_SHARE = 0.05
@@ -170,7 +170,7 @@ def job_usage(run, resources, cfg, fallback_name):
                 raw = [c.value for c in cells]
                 vals = [max(0.0, x - (b_ or 0.0)) for x in raw if x is not None]
                 st = stats(vals)
-                thr = cfg["dep_min"] * r.spec_GBps if r.spec_GBps else 0.01
+                thr = cfg["dep_min"] * r.spec_GBps if r.spec_GBps else cfg["nospec_min_GBps"]
                 item.update(p50=st["p50"], p95=st["p95"], max=st["max"], mean=st["mean"], n_bins=st["n"],
                             bins=len(raw), active=(sum(1 for x in vals if x >= thr) / len(vals)) if vals else None,
                             spread=any(c.spread for c in cells))
@@ -198,7 +198,7 @@ def uses(item, cfg):
     if item.get("p95") is None:
         return None
     if not item.get("spec_GBps"):
-        return item["p95"] > 0.01
+        return item["p95"] >= cfg["nospec_min_GBps"]          # 사양 미상: 잡음과 가를 절대 하한
     return item["p95"] >= cfg["dep_min"] * item["spec_GBps"] or (item.get("active") or 0) >= cfg["active_min"]
 
 
@@ -214,7 +214,7 @@ def contention_list(jobs, res_meta, cfg):
             if meta["additive"]:
                 spec = meta["spec_GBps"]
                 users = [i for i in items if i.get("p95") is not None
-                         and (i["p95"] >= cfg["share_known"] * spec if spec else i["p95"] > 0.01)]
+                         and (i["p95"] >= cfg["share_known"] * spec if spec else i["p95"] >= cfg["nospec_min_GBps"])]
                 if users:
                     best = max(users, key=lambda i: i.get("p50") or 0)
                     per[job] = {"p50": best.get("p50"), "p95": best.get("p95")}

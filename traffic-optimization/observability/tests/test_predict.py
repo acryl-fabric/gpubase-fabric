@@ -80,7 +80,8 @@ def test_uses_rule():
     assert uses({"p95": 2.0, "spec_GBps": 31.5, "active": 0.0}, cfg)         # p95 ≥ 5%
     assert uses({"p95": 1.0, "spec_GBps": 31.5, "active": 0.2}, cfg)         # 짧지만 활동 20%
     assert not uses({"p95": 1.0, "spec_GBps": 31.5, "active": 0.05}, cfg)
-    assert uses({"p95": 0.5, "spec_GBps": None}, cfg)                        # 사양 미상: 쓰는지만
+    assert uses({"p95": 1.5, "spec_GBps": None}, cfg)                        # 사양 미상: 절대 하한(1 GB/s) 이상
+    assert not uses({"p95": 0.5, "spec_GBps": None}, cfg)                    # 잡음 수준은 쓰는 것이 아니다
     assert uses({"p95": None}, cfg) is None
 
 

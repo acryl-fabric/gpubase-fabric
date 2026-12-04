@@ -16,7 +16,7 @@ python -m observability rank PREDICTION CORUN --victim NAME [--from T --to T] [-
 같은 조합의 창은 칸을 모아 "합친 결과"도 낸다. --from/--to 를 주면 그 구간 하나이고 동시 작업은 모른다(U).
 
 자원 행마다(1초 칸):
-- 피해 사용: 혼자 같은 단계의 p95 ≥ dep_min × 사양 또는 활동 시간 ≥ active_min(사양이 없으면 쓰는지만).
+- 피해 사용: 혼자 같은 단계의 p95 ≥ dep_min × 사양 또는 활동 시간 ≥ active_min(사양이 없으면 p95 ≥ nospec_min_GBps).
 - 공유 근거: K = 창에서 함께 도는 아는 작업이 혼자 같은 단계에서 그 자원을 씀(p95 ≥ share_known × 사양; CPU 는
   일한 집합 겹침 = 배치상, GPU 연산은 같은 GPU 를 씀). 잔차 = 관측 p50 − 배경 − 피해 혼자 p50 × 보정비 ≥
   share_unknown × 사양("미설명 잔차 추정"). 보정비 = 같이 돈 진행 속도 / 혼자 진행 속도(같은 단위일 때만, 없으면
@@ -169,7 +169,8 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
                     conds.append(("signal", val >= s.minimum if s.minimum > 0 else None))
             elif s.rule == "gt_base":
                 conds.append(("signal", None if base is None else val > base))
-        if exp_sum and (exp_sum >= cfg["squeeze_min"] * spec if spec else exp_sum > 0.01):   # 사양 없이도 수요 합과 비교
+        if exp_sum and (exp_sum >= cfg["squeeze_min"] * spec if spec               # 사양 없이도 수요 합과 비교
+                        else exp_sum - (bg or 0.0) >= 2 * cfg["nospec_min_GBps"]):
             conds.append(("squeeze", None if x is None else x < cfg["squeeze"] * exp_sum))
         vals = [c for _, c in conds]
         if any(c is True for c in vals):
@@ -214,7 +215,7 @@ def _shared_known(res, k_items, k_cpus, v_cpu, cfg):
     if res.spec_GBps:
         hit = [it for it in k_items if it and (it.get("p95") or 0) >= cfg["share_known"] * res.spec_GBps]
     else:
-        hit = [it for it in k_items if it and (it.get("p95") or 0) > 0.01]
+        hit = [it for it in k_items if it and (it.get("p95") or 0) >= cfg["nospec_min_GBps"]]
     return "동시 작업이 씀(혼자 프로파일)" if hit else ""
 
 
@@ -251,7 +252,7 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
             else:
                 row["notes"].append("사양 미상: 사용률·잔차 없이 수요 눌림만")
             k_use = [it for it in k_items if it and ((it.get("p95") or 0) >= cfg["share_known"] * sp if sp
-                                                     else (it.get("p95") or 0) > 0.01)]
+                                                     else (it.get("p95") or 0) >= cfg["nospec_min_GBps"])]
             if mode == "K" and vp is not None and bg_ok and k_use:      # 공유하는 자원에서만(아니면 피해 감속일 뿐)
                 es = bg + vp + sum((it or {}).get("p50") or 0.0 for it in k_items)
                 row["compression"] = o50 / es if es > 0 else None

@@ -49,7 +49,16 @@ def test_classify_normalizes_driver_names(driver, name, expected):
 @pytest.mark.parametrize("driver,name", [("mlx5_core", "rx_global_pause_duration"), ("mlx5_core", "rx_prio3_pause_duration"),
                                          ("mlx5_core", "rx_64_bytes_phy"), ("ixgbe", "rx_global_pause"), ("bnxt_en", "rx_pause_frames")])
 def test_durations_other_counters_and_unknown_drivers_are_left_out(driver, name):
-    assert classify(driver, name) is None
+    assert classify(driver, name) is None          # 지속시간은 프레임 수 표가 아니라 멈춘 시간 표가 맡는다
+
+
+def test_pause_durations_become_the_share_of_time_paused():
+    from observability.channels.pause import classify_pause_time
+    assert classify_pause_time("mlx5_core", "rx_global_pause_duration") == \
+        ("rx_global_pause_time", {"direction": "rx", "priority": "global", "measure": "time"})
+    assert classify_pause_time("mlx5_core", "tx_prio3_pause_duration")[0] == "tx_prio3_pause_time"
+    assert classify_pause_time("ixgbe", "rx_global_pause_duration") is None
+    assert classify_pause_time("mlx5_core", "rx_global_pause") is None
 
 
 def fake_ethtool(stats_by_if, block=None):
@@ -81,7 +90,8 @@ def test_both_modes_have_pause_counters_and_phy_bytes(node):
     metrics = {f.metric for f in always if f.target == "netdev:ens9f0np0" and f.channel == "pause"
                and f.scope != "nic_pcie_rx_buffer"}
     assert metrics == {"rx_pause_frames_all", "tx_pause_frames_all", "rx_global_pause_frames", "tx_global_pause_frames",
-                       "rx_global_pause_transitions", "tx_pause_storm_warning_events", "tx_pause_storm_error_events"}
+                       "rx_global_pause_transitions", "tx_pause_storm_warning_events", "tx_pause_storm_error_events",
+                       "rx_global_pause_time", "tx_global_pause_time"}
     assert {a.status for a in avail} == {"ok"}
     for mode in ("always", "profile"):
         fields, _ = PauseChannel().probe(env, topo, mode)
@@ -97,11 +107,13 @@ def test_increments_between_reads(node):
     ch = PauseChannel()
     fields, _ = ch.probe(env, tp.build(env), "profile")
 
-    def traffic():
-        stats["ens9f0np0"].update(rx_global_pause=12, rx_bytes_phy=2_000_000_000)
+    def traffic():                                    # 2초 동안 pause 12개, 멈춘 시간 합 200 µs(= 0.01%)
+        stats["ens9f0np0"].update(rx_global_pause=12, rx_bytes_phy=2_000_000_000, rx_global_pause_duration=200)
     v, fail = two_reads(ch, fields, env, "ethtool", StepClock(), traffic, seconds=2.0)
     assert v["netdev:ens9f0np0|rx_global_pause_frames"] == 12
     assert v["netdev:ens9f0np0|rx_phy"] == pytest.approx(1.0)
+    assert v["netdev:ens9f0np0|rx_global_pause_time"] == pytest.approx(0.01)
+    assert v["netdev:ens9f0np0|tx_global_pause_time"] == 0
     assert v["netdev:ens9f1np1|rx_global_pause_frames"] == 0 and not fail
 
 

@@ -19,9 +19,13 @@ PCIe·버퍼 정체(mlx5, 드라이버 문서 기준, 시험 노드 두 곳에�
 
 `ethtool -S` 와 같은 값을 ioctl 로 읽는다(HostEnv.ethtool_stats). 드라이버마다 이름이 달라 표로
 정규화한다: 방향(rx/tx), 범위(전역 global / 우선순위 N / PHY 의 모든 제어 프레임 all), 종류(frames /
-transitions / events), xon·xoff. 표에 없는 이름은 버린다. 지속시간(*_pause_duration)은 단위를 실측으로
-확인하기 전까지 내지 않는다. mlx5·ixgbe 행은 드라이버 문서와 두 시험 노드의 실제 이름으로 맞췄고, igc 행은
-녹화한 이름으로만 맞췄다(미검증).
+transitions / events), xon·xoff. 표에 없는 이름은 버린다. mlx5·ixgbe 행은 드라이버 문서와 두 시험 노드의 실제
+이름으로 맞췄고, igc 행은 녹화한 이름으로만 맞췄다(미검증).
+
+흐름 제어로 멈춘 시간(mlx5 `*_pause_duration`, µs 누적): 창 동안 늘어난 µs / 경과 초 → 멈춘 시간의 비율(%)로 낸다
+(지표 `<방향>_global_pause_time`, `<방향>_prio<N>_pause_time`). rx 는 상대가 보낸 pause 로 우리 송신이 멈춘 시간,
+tx 는 우리가 상대를 멈추게 한 시간이다. 단위는 드라이버 문서(µs)를 따르고, 시험 노드 두 대에서 보낸 쪽 tx 와 받은
+쪽 rx 의 증가량이 같고 한 번 멈춤이 약 18 µs 로 그럴듯한 것을 확인했다(독립 기준과의 대조는 없음).
 
 비용: mlx5 는 큐별 통계까지 수천 개를 모아 한 번 읽는 데 약 11 ms 가 걸린다(시험 노드 실측, 5779 개). 켜진
 인터페이스마다 코어 하나의 약 1% 다. 상시·프로파일 모두 1초마다 읽는다(정체 게이지가 최근 1초 값이라 5초마다 읽으면
@@ -51,6 +55,20 @@ TABLE = [
     ("ixgbe", r"^(rx|tx)_pb_(\d)_(pxon|pxoff)$", "{0}_prio{1}_{2}_frames", "frames", "{1}", "documented"),
 ]
 PHY_BYTES = {"mlx5_core": {"rx_bytes_phy": ("rx_phy", "to_host"), "tx_bytes_phy": ("tx_phy", "from_host")}}
+# 흐름 제어로 멈춘 시간(µs 누적) → 창 동안 멈춘 비율(%): (드라이버, 정규식, 지표 틀, 우선순위 틀)
+PAUSE_TIME = [("mlx5_core", r"^(rx|tx)_global_pause_duration$", "{0}_global_pause_time", "global"),
+              ("mlx5_core", r"^(rx|tx)_prio(\d)_pause_duration$", "{0}_prio{1}_pause_time", "{1}")]
+US_PER_S_TO_PCT = 1e-4        # µs/s → %(1e6 µs/s = 100%)
+
+
+def classify_pause_time(driver, name):
+    """pause 지속시간 이름 → (지표, dims) 또는 None."""
+    for drv, pat, tmpl, prio in PAUSE_TIME:
+        m = re.match(pat, name) if drv == driver else None
+        if m:
+            g = m.groups()
+            return tmpl.format(*g), {"direction": g[0], "priority": prio.format(*g), "measure": "time"}
+    return None
 # NIC 의 PCIe·수신 버퍼 정체: 이름 → (지표, 단위, 종류)
 NIC_HEALTH = {"mlx5_core": {
     "outbound_pci_stalled_rd": ("pcie_stalled_rd", "pct", "gauge"),
@@ -115,6 +133,13 @@ class PauseChannel(Channel):
                         fields.append(Field("pause", "ethtool", nd, metric, "count", "increment", (f"eth:{ifname}:{name}",),
                                             calc="increment", dims=dims, source=f"{drv} ethtool {name}",
                                             verified=verified, topo_ref=d["link"]))
+                        keys.append(name)
+                    elif classify_pause_time(drv, name):          # 같은 읽기: 흐름 제어로 멈춘 시간(%)
+                        metric, dims = classify_pause_time(drv, name)
+                        fields.append(Field("pause", "ethtool", nd, metric, "pct", "rate", (f"eth:{ifname}:{name}",),
+                                            calc="rate", scale=US_PER_S_TO_PCT, dims=dims,
+                                            source=f"{drv} ethtool {name} (µs 누적, 드라이버 문서)",
+                                            verified="documented", topo_ref=d["link"]))
                         keys.append(name)
                     elif name in NIC_HEALTH.get(drv, {}):        # 같은 읽기: NIC 의 PCIe·수신 버퍼 정체
                         metric, unit, kind = NIC_HEALTH[drv][name]

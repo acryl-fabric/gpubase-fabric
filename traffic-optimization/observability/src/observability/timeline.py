@@ -131,6 +131,12 @@ def strips(topo, columns):
                                                  _series(columns, lambda c: c["target"] in ports and c["metric"] in ("cnp_sent", "cnp_handled"))]
             if ev:
                 charts.append(("pause·CNP (초당)", None, "/s", ev))
+            pt = _series(columns, lambda c: c["target"] in nets and c.get("channel") == "pause"
+                         and c["metric"].endswith("_pause_time"))
+            if pt:               # 흐름 제어로 멈춘 시간: rx = 상대가 우리를 멈춤, tx = 우리가 상대를 멈춤
+                charts.append(("흐름 제어로 멈춘 시간 (%)", None, "%",
+                               [(c["metric"].replace("_pause_time", "").replace("_", " "), col, c["metric"].startswith("tx"))
+                                for col, c in pt]))
             hl = _series(columns, lambda c: c["target"] in nets and c.get("channel") == "pause" and c["metric"] in NIC_HEALTH)
             many = len({c["target"] for _, c in hl}) > 1
             lab = lambda c, n: f"{c['target'].split(':', 1)[1]} {n}" if many else n

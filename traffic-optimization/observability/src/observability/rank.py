@@ -275,6 +275,13 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                 row["association"] = (sum(on) / len(on)) / (sum(off) / len(off))
         rows.append(row)
         by[res.id] = (res, row)
+    for res, row in by.values():                               # NVMe: 동시 작업이 반대 방향을 쓰면 컨트롤러 안 공유 가능성
+        if res.kind == "nvme" and mode == "K" and not row["shared"]:
+            for nb in res.neighbors:
+                if nb in by and by[nb][0].spec_GBps and any(
+                        it and (it.get("p95") or 0) >= cfg["share_known"] * by[nb][0].spec_GBps for it in k_items_of.get(nb, [])):
+                    row["shared"] = True
+                    row["share_reason"] = f"동시 작업이 반대 방향({by[nb][0].direction})을 씀(컨트롤러 안 공유 가능성)"
     for res, row in by.values():                               # NIC PCIe 는 회선 행에서 사용·공유를 빌린다
         if res.borrow:
             src = [by[b][1] for b in res.borrow if b in by]

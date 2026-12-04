@@ -144,8 +144,11 @@ def build(run, spec=None, cfg=None):
             pcols = tuple(c for c in run.columns if c.get("target") == target and c.get("channel") == "pause"
                           and (c.get("metric") or "").startswith(f"{pause_dir}_")
                           and (c.get("metric") or "").endswith("_pause_time"))
-            sigs = (Signal("흐름 제어로 멈춘 시간 %" + (" (상대가 우리 송신을 멈춤)" if direction == "tx" else " (우리가 상대를 멈춤)"),
-                           pcols, "abs", _pct_threshold(pcols[0], pause_pct)),) if pcols else ()
+            prios = sorted({c["metric"].split("_")[1] for c in pcols})
+            scope_note = "" if prios == ["global"] else " · 우선순위 " + "/".join(p.replace("prio", "") for p in prios) + \
+                " 중 최댓값(피해 흐름의 우선순위를 몰라 포트 단서)"
+            sigs = (Signal("흐름 제어로 멈춘 시간 %" + (" (상대가 우리 송신을 멈춤)" if direction == "tx" else " (우리가 상대를 멈춤)")
+                           + scope_note, pcols, "abs", _pct_threshold(pcols[0], pause_pct)),) if pcols else ()
             name = f"NIC {target.split(':', 1)[1]} 회선 {'송신' if direction == 'tx' else '수신'}"
             out.append(Resource(tx_id if direction == "tx" else rx_id, "nic_line", name, "net", direction, cols,
                                 cols[0].get("scope") or "", line, "netdev line_GBps" if line else None,

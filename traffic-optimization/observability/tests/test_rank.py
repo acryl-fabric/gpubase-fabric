@@ -216,3 +216,31 @@ def test_from_to_window_takes_the_overlapping_victim_phase(tmp_path):
                vrate=lambda i: during(blocks, 10.0, {"X": 6.0})(i, None))
     w = rank(predict([v]), co, "V", frm=tick(20), to=tick(60))["windows"][0]
     assert w["victim_phase"] == "run" and w["first"]["resources"] == [GOUT]
+
+
+def test_nvme_write_by_a_known_job_is_sharing_evidence_for_the_victims_reads(tmp_path):
+    v = alone(str(tmp_path / "V"), "V", {"nvme_r": 1.2, "nvme_qd": 0.6}, rate=10.0)
+    wr = alone(str(tmp_path / "W"), "W", {"nvme_w": lambda k, t: 1.0 if k >= 10 else 0.0}, cpus="40-47")
+    blocks = [("W", 10, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks, {"nvme_r": during(blocks, 1.2, {"W": 0.9}),
+                                                   "nvme_w": during(blocks, 0.0, {"W": 1.0}),
+                                                   "nvme_qd": during(blocks, 0.6, {"W": 2.0})},
+               n=70, vrate=lambda i: during(blocks, 10.0, {"W": 7.5})(i, None))
+    w = _by_active(rank(predict([v, wr]), co, "V"), "W")[0]
+    row = {r["kind"] + r["direction"]: r for r in w["rows"]}["nvmeread"]
+    assert "반대 방향(write)" in row["share_reason"] and row["eligible"]
+    assert w["first"]["resources"] == [row["resource"]] and row["met_s"].get("signal")
+
+
+def test_pause_time_of_any_priority_is_a_port_level_cue(tmp_path):
+    v = alone(str(tmp_path / "V"), "V", {"tx_phy": 13.4}, rate=10.0)
+    e = alone(str(tmp_path / "E"), "E", {"tx_phy": lambda k, t: 8.0 if k >= 10 else 0.0}, cpus="40-47")
+    blocks = [("E", 10, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks, {"tx_phy": during(blocks, 13.4, {"E": 16.0}),
+                                                   "rx_pause5": during(blocks, 0.0, {"E": 6.0})},
+               n=70, vrate=lambda i: during(blocks, 10.0, {"E": 7.0})(i, None))
+    w = _by_active(rank(predict([v, e]), co, "V"), "E")[0]
+    line = {r["resource"]: r for r in w["rows"]}[LINE]
+    sig = line["signals"][0]
+    assert "포트 단서" in sig["name"] and sig["max"] == pytest.approx(6.0)
+    assert line["met_s"].get("signal") and LINE in w["first"]["resources"]

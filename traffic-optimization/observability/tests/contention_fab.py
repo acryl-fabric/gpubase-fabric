@@ -35,10 +35,14 @@ KEYS = {
     "nvme_r": ("link", "link", NVME, "read", "GBps", "rate", "block_payload"),
     "nvme_qd": ("link", "link", NVME, "read_qdepth", "reqs", "rate", ""),
     "nvme_iops": ("link", "link", NVME, "read_iops", "per_s", "rate", ""),
+    "nvme_w": ("link", "link", NVME, "write", "GBps", "rate", "block_payload"),
+    "nvme_wqd": ("link", "link", NVME, "write_qdepth", "reqs", "rate", ""),
+    "nvme_wiops": ("link", "link", NVME, "write_iops", "per_s", "rate", ""),
+    "rx_pause5": ("pause", "ethtool", ND, "rx_prio5_pause_time", "pct", "rate", ""),
     "psi": ("kernel", "kernel", "node", "psi_cpu_some", "pct", "ratio", ""),
     "cores": ("task", "task", "task", "cpu_cores", "cores", "rate", ""),
 }
-DEFAULT = {"procs0": 0.0, "procs1": 0.0, "nvme_iops": 1000.0, "nvme_qd": 0.3}
+DEFAULT = {"procs0": 0.0, "procs1": 0.0, "nvme_iops": 1000.0, "nvme_qd": 0.3, "nvme_wiops": 1000.0, "nvme_wqd": 0.3}
 
 
 def fields(series, task=False):

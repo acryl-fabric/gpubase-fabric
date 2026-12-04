@@ -282,3 +282,34 @@ def test_squeeze_needs_a_known_job_on_that_resource(tmp_path):
     w = _by_active(rank(predict(list(_alones(tmp_path))), _corun(tmp_path), "V"), "EXT")[0]
     row = {r["resource"]: r for r in w["rows"]}[GOUT]
     assert "squeeze" not in row["met_s"] and row["compression"] is None
+
+
+def _pipeline(tmp_path, nvme_signal=True):
+    # NVMe 에서 읽어 메모리에서 푸는 두 작업: NVMe 가 막혀 둘 다 느려지면 메모리 사용도 함께 준다
+    v = alone(str(tmp_path / "V"), "V", {"nvme_r": 1.9, "nvme_qd": 0.7, "dram0_r": 25.0}, rate=25.0)
+    x = alone(str(tmp_path / "X"), "X", {"nvme_r": lambda k, t: 1.9 if k > 10 else 0.0,
+                                         "dram0_r": lambda k, t: 26.0 if k > 10 else 0.0}, cpus="40-47")
+    blocks = [("X", 10, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks,
+               {"nvme_r": during(blocks, 1.9, {"X": 2.5}), "nvme_qd": during(blocks, 0.7, {"X": 1.4 if nvme_signal else 0.7}),
+                "dram0_r": during(blocks, 25.0, {"X": 34.0})},
+               n=70, vrate=lambda i: during(blocks, 25.0, {"X": 16.0})(i, None))
+    sp = tmp_path / "spec.json"
+    sp.write_text(json.dumps({"node": "n1", "resources": {"socket:0/dram": {"GBps": 85.3, "kind": "physical_upper_bound"}}}))
+    w = _by_active(rank(predict([v, x], spec_path=str(sp)), co, "V"), "X")[0]
+    by = {r["resource"]: r for r in w["rows"]}
+    return w, {"nvme": by["n1/nvme:0000:98:00.0/read"], "dram": by["n1/dram:socket:0"]}
+
+
+def test_downstream_squeeze_far_from_capacity_leaves_the_first_group(tmp_path):
+    w, rows = _pipeline(tmp_path)
+    assert rows["nvme"]["met_s"].get("signal") and set(rows["dram"]["met_s"]) == {"squeeze"}
+    assert rows["dram"]["util"] < 0.5
+    assert w["first"] == {"resources": [rows["nvme"]["resource"]], "shape": "단독"}
+    assert any(x.startswith("하류 눌림 가능") for x in rows["dram"]["why"])
+
+
+def test_squeeze_only_rows_stay_when_nothing_has_direct_evidence(tmp_path):
+    w, rows = _pipeline(tmp_path, nvme_signal=False)        # NVMe 도 눌림뿐이면 둘 다 남는다(가를 근거가 없다)
+    assert not rows["nvme"]["met_s"].get("signal")
+    assert {rows["nvme"]["resource"], rows["dram"]["resource"]} <= set(w["first"]["resources"])

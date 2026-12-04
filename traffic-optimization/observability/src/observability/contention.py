@@ -46,7 +46,7 @@ DEFAULTS = {
     "trim_start_ms": 3000, "trim_end_ms": 1000, "baseline_max_ms": 10_000,
     "noise_mult": 2.0, "noise_min_GBps": 0.001, "cpu_noise_cores": 0.01, "idle_trim_ms": 5000, "candidate": 0.8,
     "busy": 0.7, "squeeze": 0.85, "squeeze_min": 0.5, "co_margin": 0.25, "top_min": 0.10, "min_bins": 10,
-    "under_cap": 0.9, "signal_top": 0.5, "assoc_min_bins": 5, "hint_util": 0.5, "flag_exposure": 0.5,
+    "under_cap": 0.9, "downstream_util": 0.5, "signal_top": 0.5, "assoc_min_bins": 5, "hint_util": 0.5, "flag_exposure": 0.5,
     "corun_trim_start_ms": 5000, "corun_trim_end_ms": 1000, "min_recovery_den": 0.02,
     "nic_stall_pct": 10.0, "pause_time_pct": 1.0, "nvme_latency_rel": 1.5, "psi_cpu_pct": 5.0, "psi_cpu_rel": 3.0,
 }

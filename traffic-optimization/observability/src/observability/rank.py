@@ -16,12 +16,13 @@ python -m observability rank PREDICTION CORUN --victim NAME [--from T --to T] [-
 같은 조합의 창은 칸을 모아 "합친 결과"도 낸다. --from/--to 를 주면 그 구간 하나이고 동시 작업은 모른다(U).
 
 자원 행마다(1초 칸):
-- 피해 사용: 혼자 같은 단계의 p95 ≥ dep_min × 사양 또는 활동 시간 ≥ active_min(사양이 없으면 p95 ≥ nospec_min_GBps).
-- 공유 근거: K = 창에서 함께 도는 아는 작업이 혼자 같은 단계에서 그 자원을 씀(p95 ≥ share_known × 사양; CPU 는
-  일한 집합 겹침 = 배치상, GPU 연산은 같은 GPU 를 씀). 잔차 = 관측 p50 − 배경 − 피해 혼자 p50 × 보정비 ≥
-  share_unknown × 사양("미설명 잔차 추정"). 보정비 = 같이 돈 진행 속도 / 혼자 진행 속도(같은 단위일 때만, 없으면
+- 피해 사용: 혼자 같은 단계의 p95 가 그 노드의 유휴 잡음 문턱을 넘음(contention.uses: 유휴 중앙값 + noise_mult ×
+  잡음). 사양 비율로 거르지 않는다. 쓰는 자원은 모두 후보다. CPU 는 작업 코어 p50 > noise_mult × cpu_noise_cores.
+- 공유 근거: K = 창에서 함께 도는 아는 작업이 혼자 같은 단계에서 그 자원을 씀(같은 기준; CPU 는 일한 집합 겹침 =
+  배치상, GPU 연산은 같은 GPU 를 씀). 잔차(GB/s) = 관측 p50 − 배경 − 피해 혼자 p50 × 보정비 가 다른 쪽 문턱(유휴
+  잡음의 noise_mult 배와 피해 자신의 흔들림 p95 − p50 가운데 큰 쪽)을 넘음("미설명 잔차 추정"). 보정비 = 같이 돈 진행 속도 / 혼자 진행 속도(같은 단위일 때만, 없으면
   1 과 "보정 안 함"). 보정 전·후를 함께 남기고 판단이 갈리면 표시. 압박 단서(PSI, GPU 프로세스 수)는 공유 근거가 아니다.
-- 칸 상태(세 값): 조건 = 사용률 ≥ busy 이고 그 칸의 다른 쪽 몫 ≥ share_unknown × 사양 / 위치 신호가 문턱을 넘음 /
+- 칸 상태(세 값): 조건 = 사용률 ≥ busy 이고 그 칸의 다른 쪽 몫이 다른 쪽 문턱을 넘음 / 위치 신호가 문턱을 넘음 /
   (K, 더할 수 있는 자원, 혼자 수요 합 ≥ squeeze_min × 사양) 관측 < squeeze × 수요 합. 하나라도 충족이면 충족, 적용
   조건이 모두 확인되고 모두 아니면 미충족, 나머지는 미상.
 - 노출도 = 충족 / (충족 + 미충족), 판독률 = (충족 + 미충족) / 전체 칸. 근거별 충족 초를 함께.
@@ -39,7 +40,7 @@ import sys
 import time
 
 from . import VERSION
-from .contention import DEFAULTS, clean, dumps, load_config, uses
+from .contention import DEFAULTS, clean, dumps, excess_threshold, load_config, uses
 from .regrid import Index
 from .resources import LOCATIONS, build, numerator, signal_values
 from .run import prepare_out_file, write_atomic
@@ -141,9 +142,7 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
     bg_ok = (v_item or {}).get("background_known", True) and bg is not None
     spec = res.spec_GBps
     exp_sum = None
-    k_use = [it for it in k_items if it and ((it.get("p95") or 0) >= cfg["share_known"] * spec if spec
-                                         else (it.get("p95") or 0) >= cfg["nospec_min_GBps"])]
-    if res.additive and w["mode"] == "K" and v_p50 is not None and bg_ok and k_use:
+    if res.additive and w["mode"] == "K" and v_p50 is not None and bg_ok and any(uses(it, cfg) for it in k_items):
         exp_sum = (bg or 0.0) + v_p50 + sum((it or {}).get("p50") or 0.0 for it in k_items)   # 아는 작업이 쓸 때만
     flags, kinds, other = [], {}, []
     for i in range(nb):
@@ -154,8 +153,8 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
             if x is None or v_p50 is None or not bg_ok:
                 conds.append(("util", None))
             else:
-                oth = (x - (bg or 0.0) - v_p50 * (v_scale if v_scale is not None else 1.0)) / spec
-                conds.append(("util", x / spec >= cfg["busy"] and oth >= cfg["share_unknown"]))
+                oth = x - (bg or 0.0) - v_p50 * (v_scale if v_scale is not None else 1.0)
+                conds.append(("util", x / spec >= cfg["busy"] and oth > excess_threshold(v_item, cfg)))
         other.append(oth)
         for s, vals in zip(res.signals, sigs):
             val = vals[i] if i < len(vals) else None
@@ -172,7 +171,7 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
             elif s.rule == "gt_base":
                 conds.append(("signal", None if base is None else val > base))
         if exp_sum and (exp_sum >= cfg["squeeze_min"] * spec if spec               # 사양 없이도 수요 합과 비교
-                        else exp_sum - (bg or 0.0) >= 2 * cfg["nospec_min_GBps"]):
+                        else exp_sum - (bg or 0.0) > 2 * excess_threshold(v_item, cfg)):
             conds.append(("squeeze", None if x is None else x < cfg["squeeze"] * exp_sum))
         vals = [c for _, c in conds]
         if any(c is True for c in vals):
@@ -193,7 +192,7 @@ def _uses_row(res, v_item, v_cpu, cfg):
     if res.kind == "cpu":
         if not v_cpu or not v_cpu.get("set_size") or v_cpu.get("cores_p50") is None:
             return None
-        return v_cpu["cores_p50"] / v_cpu["set_size"] >= cfg["dep_min"]
+        return v_cpu["cores_p50"] > cfg["noise_mult"] * cfg["cpu_noise_cores"]
     if res.kind == "gpu_compute":
         if not v_item:
             return None
@@ -214,10 +213,7 @@ def _shared_known(res, k_items, k_cpus, v_cpu, cfg):
         return "동시 작업이 같은 GPU 에서 연산" if hit else ""
     if not res.cols or not res.additive:
         return ""
-    if res.spec_GBps:
-        hit = [it for it in k_items if it and (it.get("p95") or 0) >= cfg["share_known"] * res.spec_GBps]
-    else:
-        hit = [it for it in k_items if it and (it.get("p95") or 0) >= cfg["nospec_min_GBps"]]
+    hit = [it for it in k_items if uses(it, cfg)]
     return "동시 작업이 씀(혼자 프로파일)" if hit else ""
 
 
@@ -247,24 +243,28 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                 row["util"] = o50 / sp
                 p95 = sorted(obs)[min(len(obs) - 1, int(round(0.95 * (len(obs) - 1))))]
                 row["util_p95"] = p95 / sp
-                if vp is not None and bg_ok:
-                    row["residual"] = (o50 - bg - vp) / sp
-                    if m.scale is not None:
-                        row["residual_scaled"] = (o50 - bg - vp * m.scale) / sp
             else:
-                row["notes"].append("사양 미상: 사용률·잔차 없이 수요 눌림만")
-            k_use = [it for it in k_items if it and ((it.get("p95") or 0) >= cfg["share_known"] * sp if sp
-                                                     else (it.get("p95") or 0) >= cfg["nospec_min_GBps"])]
+                row["notes"].append("사양 미상: 사용률 없이 잔차·수요 눌림만")
+            if vp is not None and bg_ok:
+                row["residual_GBps"] = o50 - bg - vp
+                row["residual_threshold_GBps"] = excess_threshold(v_item, cfg)
+                if m.scale is not None:
+                    row["residual_scaled_GBps"] = o50 - bg - vp * m.scale
+                if sp:
+                    row["residual"] = row["residual_GBps"] / sp
+                    if m.scale is not None:
+                        row["residual_scaled"] = row["residual_scaled_GBps"] / sp
+            k_use = [it for it in k_items if uses(it, cfg)]
             if mode == "K" and vp is not None and bg_ok and k_use:      # 공유하는 자원에서만(아니면 피해 감속일 뿐)
                 es = bg + vp + sum((it or {}).get("p50") or 0.0 for it in k_items)
                 row["compression"] = o50 / es if es > 0 else None
         reason = _shared_known(res, k_items, k_cpus, v_cpu, cfg) if mode == "K" else ""
-        rr = row["residual_scaled"] if row["residual_scaled"] is not None else row["residual"]
-        if rr is not None and rr >= cfg["share_unknown"]:
-            reason = (reason + ", " if reason else "") + "미설명 잔차" + ("" if row["residual_scaled"] is not None
-                                                                         else "(진행 보정 안 함)")
-        if row["residual"] is not None and row["residual_scaled"] is not None and \
-                (row["residual"] >= cfg["share_unknown"]) != (row["residual_scaled"] >= cfg["share_unknown"]):
+        r_raw, r_sc = row.get("residual_GBps"), row.get("residual_scaled_GBps")
+        r_thr = row.get("residual_threshold_GBps")
+        rr = r_sc if r_sc is not None else r_raw
+        if rr is not None and rr > r_thr:
+            reason = (reason + ", " if reason else "") + "미설명 잔차" + ("" if r_sc is not None else "(진행 보정 안 함)")
+        if r_raw is not None and r_sc is not None and (r_raw > r_thr) != (r_sc > r_thr):
             row["notes"].append("진행 보정 전후의 공유 판단이 다르다")
         row["share_reason"], row["shared"] = reason, bool(reason)
         for s, vals in zip(res.signals, m.sigs):
@@ -287,8 +287,7 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
     for res, row in by.values():                               # NVMe: 동시 작업이 반대 방향을 쓰면 컨트롤러 안 공유 가능성
         if res.kind == "nvme" and mode == "K" and not row["shared"]:
             for nb in res.neighbors:
-                if nb in by and by[nb][0].spec_GBps and any(
-                        it and (it.get("p95") or 0) >= cfg["share_known"] * by[nb][0].spec_GBps for it in k_items_of.get(nb, [])):
+                if nb in by and any(uses(it, cfg) for it in k_items_of.get(nb, []) if it):
                     row["shared"] = True
                     row["share_reason"] = f"동시 작업이 반대 방향({by[nb][0].direction})을 씀(컨트롤러 안 공유 가능성)"
     for res, row in by.values():                               # NIC PCIe 는 회선 행에서 사용·공유를 빌린다

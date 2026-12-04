@@ -56,6 +56,7 @@ RDMA 학습·추론이나 데이터 적재가 느려졌을 때 원인은 노드 
 3. 작업들을 같이 돌리며 상시 수집하고(작업들이 같은 실행 폴더의 `marks.csv`에 구간·진행량을 남김) `rank`로 본다. 자원 행은 (노드, 물리 자원, 방향)이고 위치 묶음은 네트워크 쪽(NIC 회선·흐름 제어) / PCIe 쪽(GPU 링크, NIC PCIe 요청 정체) / 노드 내부(소켓 메모리, NVMe, CPU 집합, GPU 연산 나눔)다.
    - 1초 칸마다 붐빔을 충족·미충족·미상으로 센다: 사용률 70% 이상이고 다른 쪽 몫이 있음, 위치 신호(NIC PCIe 정체 10%, 흐름 제어로 멈춘 시간 1%, NVMe 지연 1.5배, PSI), 혼자 수요 합 대비 눌림.
    - **노출도** = 충족 칸 / 판독 칸. 원인별 기여도 지표로 쓰지만 저하량을 쪼갠 값이 아니다.
+   - "쓴다"의 기준은 노드의 유휴 잡음이다: 작업 없이 돌린 상시 실행(`predict --idle`)이나, 없으면 각 프로파일의 작업 전 기준 구간에서 잰 잡음(p99 − 중앙값)의 2배를 넘으면 쓴다. 사양 비율로 거르지 않으므로 조금이라도 쓰는 자원은 모두 후보다.
    - 피해 작업이 쓰고, 다른 작업도 쓴다는 근거(아는 작업의 혼자 프로파일, 또는 미설명 잔차)가 있는 자원만 **먼저 볼 묶음**에 든다. 근거가 비슷하면 여러 자원이 공동 우선이고, 상한 아래에서 눌린 자원은 같은 경로 이웃과 함께 나온다. 묶음이 비면 참고 줄(압박 단서 등)을 보이고, 마지막 줄 "관측 자원으로 설명 안 됨"은 늘 둔다.
    - 확률 숫자와 저하 문턱은 쓰지 않는다. 혼자 대비 저하는 참고값이다.
 4. 원인을 확정하려면 사람이 묶음의 자원 하나만 떼고 다시 돌린 대조 실행을 `--control`로 준다. 처리량·지연 회복분이 나온다.
@@ -63,7 +64,8 @@ RDMA 학습·추론이나 데이터 적재가 느려졌을 때 원인은 노드 
 ```bash
 $PY -m observability collect --mode profile --pre 10 --out runs/A -- python a.py   # 작업마다 혼자
 $PY -m observability collect --mode profile --pre 10 --out runs/B -- python b.py
-$PY -m observability predict runs/A runs/B --spec spec.json                         # → prediction.json
+$PY -m observability collect --out runs/idle --duration 600                          # 작업 없이 10분(유휴 잡음)
+$PY -m observability predict runs/A runs/B --spec spec.json --idle runs/idle        # → prediction.json
 $PY -m observability collect --out runs/AB &                                         # 같이 돌리며 상시 수집
 PROF_MARK=runs/AB/marks.csv python a.py & PROF_MARK=runs/AB/marks.csv python b.py
 $PY -m observability rank prediction.json runs/AB --victim A                         # → rank.json

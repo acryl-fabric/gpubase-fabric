@@ -65,14 +65,17 @@ def tick(i):
 
 
 def alone(d, job, series, n=50, pre=10, phase="run", rate=None, cpus="32-39", cores=1.5, node="n1"):
-    """혼자 프로파일: pre 줄 뒤에 작업 구간, rate(초당 진행)가 있으면 진행량."""
+    """혼자 프로파일: pre 줄 뒤에 작업 구간, rate(초당 진행)가 있으면 진행량. 수로 준 값은 작업 구간에만 두고
+    작업 전 기준 구간은 유휴(기본값)로 둔다. 함수로 준 값은 그대로."""
     marks = [(tick(pre), "start", f"{job}/{phase}"), (tick(n - 1), "end", f"{job}/{phase}")]
     if rate:
         marks += [(tick(i), "progress", f"{job}/{phase}", rate * (i - pre), "steps") for i in range(pre, n)]
     task = {"start_ms": tick(pre), "end_ms": tick(n - 1),
             "placement": {"samples": 10, "cpus": cpus, "cpus_active": cpus, "changed": False,
                           "affinity_sets": [{"cpus": cpus, "cpu_s": 100.0, "cores": cores}], "cgroup": {}}}
-    s = dict(series)
+    s = {}
+    for k, v in series.items():                  # 수로 준 값은 작업 구간에만(작업 전 기준 구간은 유휴)
+        s[k] = v if callable(v) else (lambda v, d: lambda i, t: v if i >= pre else d)(v, DEFAULT.get(k, 0.0))
     s.setdefault("cores", lambda i, t: cores if i >= pre else 0.0)
     return make_run(d, fields(s, task=True), n=n, marks=marks, topo=TOPO, task=task, mode="profile", node=node)
 

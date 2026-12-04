@@ -15,11 +15,14 @@ python -m observability predict RUN [RUN ...] [--name A,B] [--spec FILE] [--conf
 - 단계 창: 앞 trim_start_ms·끝 trim_end_ms 를 뺀다(단계 길이의 1/4·1/10 을 넘지 않게).
 - 배경: 첫 구간(없으면 작업) 시작 전 기준 구간(최대 baseline_max_ms)의 칸 중앙값. 배경이 있는 자원(소켓 메모리)만
   빼고, 기준 칸이 3개 미만이면 미상(0 으로 두지 않는다).
-- 자원 사용(단계마다): 1초 칸 값(배경 뺌, 0 아래는 0)의 p50·p95·max·평균, 활동 시간(사양의 dep_min 이상인 칸
-  비율, 사양이 없으면 nospec_min_GBps 이상), 위치 신호의 기준값(칸 중앙값). CPU 는 작업 배치에서 실제로 일한 CPU
-  집합(CPU 시간의 5% 이상)과 작업 코어 수 p50.
-- 경합 자원 목록: 같은 노드의 같은 자원을 둘 이상의 작업이 쓰면(어느 단계든 p95 ≥ share_known × 사양) 작업마다
-  가장 큰 단계의 p50·p95 를 더하고(사양이 없으면 p95 ≥ nospec_min_GBps 일 때 쓰는 것으로 본다) 배경을 한 번 더해 사양과 비교한다(단계 정렬을 모르므로 동시 최악치). 표기는
+- 자원 사용(단계마다): 1초 칸 값(배경 뺌, 0 아래는 0)의 p50·p95·max·평균, 위치 신호의 기준값(칸 중앙값).
+  CPU 는 작업 배치에서 실제로 일한 CPU 집합(CPU 시간의 5% 이상)과 작업 코어 수 p50.
+- "쓴다"의 기준은 그 노드의 유휴 잡음이다(사양 비율이 아니다). 잡음 = 유휴 칸의 p99 − 중앙값(카운터 해상도
+  noise_min_GBps 아래로는 내리지 않음). 잡음은 `--idle` 로 준 그 노드의 유휴 상시 실행에서(앞뒤 idle_trim_ms 뺌),
+  없으면 그 실행의 작업 전 기준 구간에서 잰다. 문턱 = 유휴 중앙값(배경을 뺀 자원은 0) + noise_mult × 잡음.
+  단계 p95 가 문턱을 넘으면 그 자원을 쓴다. 활동 시간 = 문턱을 넘은 칸 비율.
+- 경합 자원 목록: 같은 노드의 같은 자원을 둘 이상의 작업이 쓰면(위 기준) 작업마다
+  가장 큰 단계의 p50·p95 를 더하고 배경을 한 번 더해 사양과 비교한다(단계 정렬을 모르므로 동시 최악치). 표기는
   "단독 분위수의 합"이지 겹친 부하의 분위수가 아니다. 등급: candidate(합 p50 / 기준 ≥ candidate, 기준은 정격이
   있으면 정격, 없으면 물리 상한), below_threshold, spec_unknown. CPU·GPU 연산은 더하지 않고 not_additive 로
   누가 함께 쓸 수 있는지만(CPU 는 일한 집합의 겹침 = 배치상 공유 가능성).
@@ -41,10 +44,10 @@ from .topology_enrich import parse_cpulist
 SCHEMA = "gpubase-fabric.contention-prediction/v1alpha1"
 DEFAULTS = {
     "trim_start_ms": 3000, "trim_end_ms": 1000, "baseline_max_ms": 10_000,
-    "dep_min": 0.05, "active_min": 0.10, "share_known": 0.02, "share_unknown": 0.05, "candidate": 0.8,
+    "noise_mult": 2.0, "noise_min_GBps": 0.001, "cpu_noise_cores": 0.01, "idle_trim_ms": 5000, "candidate": 0.8,
     "busy": 0.7, "squeeze": 0.85, "squeeze_min": 0.5, "co_margin": 0.25, "top_min": 0.10, "min_bins": 10,
     "under_cap": 0.9, "signal_top": 0.5, "assoc_min_bins": 5, "hint_util": 0.5, "flag_exposure": 0.5,
-    "corun_trim_start_ms": 5000, "corun_trim_end_ms": 1000, "min_recovery_den": 0.02, "nospec_min_GBps": 1.0,
+    "corun_trim_start_ms": 5000, "corun_trim_end_ms": 1000, "min_recovery_den": 0.02,
     "nic_stall_pct": 10.0, "pause_time_pct": 1.0, "nvme_latency_rel": 1.5, "psi_cpu_pct": 5.0, "psi_cpu_rel": 3.0,
 }
 ACTIVE_SHARE = 0.05
@@ -128,7 +131,36 @@ def _phases(run, fallback_name):
     return [(fallback_name, "", 1, int(a), int(b), False, False, None)]
 
 
-def job_usage(run, resources, cfg, fallback_name):
+def _q(vals, p):
+    from .summary import quantile
+    return quantile(sorted(vals), p) if vals else None
+
+
+def noise_of(run, resources, a, b, cfg):
+    """[a, b) 의 칸으로 자원마다 (중앙값, 잡음 = p99 − 중앙값). 칸이 3개 미만이면 없음."""
+    idx = Index(run)
+    out = {}
+    for r in resources:
+        if not (r.cols and r.additive) or b - a < 3000:
+            continue
+        vals = [c.value for c in numerator(idx, r, a, b) or [] if c.value is not None]
+        if len(vals) >= 3:
+            med = _q(vals, 0.5)
+            out[r.id] = (med, max(0.0, _q(vals, 0.99) - med))
+    return out
+
+
+def idle_noise(path, cfg):
+    """유휴 상시 실행 → (노드, {자원 id: (중앙값, 잡음)})."""
+    run = RunIn(path)
+    resources, _ = build(run, {}, cfg)
+    if run.data_from is None:
+        return run.node, {}
+    a, b = run.data_from + cfg["idle_trim_ms"], run.data_to - cfg["idle_trim_ms"]
+    return run.node, noise_of(run, resources, a, b, cfg)
+
+
+def job_usage(run, resources, cfg, fallback_name, idle=None):
     """실행 하나 → {작업: [단계 dict]}."""
     idx = Index(run)
     phases = _phases(run, fallback_name)
@@ -145,6 +177,7 @@ def job_usage(run, resources, cfg, fallback_name):
             vals = sorted(c.value for c in cells or [] if c.value is not None)
             bg[r.id] = (vals[len(vals) // 2] if len(vals) % 2 else (vals[len(vals) // 2 - 1] + vals[len(vals) // 2]) / 2) \
                 if len(vals) >= 3 else None
+    pre = noise_of(run, resources, base_a, base_end - 1000, cfg)     # 시작 직전 1초는 빼기(작업 첫 순간이 섞일 수 있다)
     sets, cpu_notes = cpu_sets(run)
     out = {}
     for job, phase, inst, a0, b0, is_open, trunc, pname in phases:
@@ -170,10 +203,18 @@ def job_usage(run, resources, cfg, fallback_name):
                 raw = [c.value for c in cells]
                 vals = [max(0.0, x - (b_ or 0.0)) for x in raw if x is not None]
                 st = stats(vals)
-                thr = cfg["dep_min"] * r.spec_GBps if r.spec_GBps else cfg["nospec_min_GBps"]
+                if idle and r.id in idle:
+                    (med, nz), src = idle[r.id], "idle_run"
+                elif r.id in pre:
+                    (med, nz), src = pre[r.id], "pre_window"
+                else:
+                    (med, nz), src = (0.0, 0.0), "none"
+                nz = max(nz, cfg["noise_min_GBps"])
+                thr = (0.0 if r.background else med) + cfg["noise_mult"] * nz
                 item.update(p50=st["p50"], p95=st["p95"], max=st["max"], mean=st["mean"], n_bins=st["n"],
-                            bins=len(raw), active=(sum(1 for x in vals if x >= thr) / len(vals)) if vals else None,
-                            spread=any(c.spread for c in cells))
+                            bins=len(raw), active=(sum(1 for x in vals if x > thr) / len(vals)) if vals else None,
+                            spread=any(c.spread for c in cells), idle_median=med, noise_GBps=nz, noise_source=src,
+                            use_threshold_GBps=thr)
             for sg in r.signals:
                 xs = sorted(x for x in signal_values(idx, sg, a, b) if x is not None)
                 item["signal_base"][sg.name] = xs[len(xs) // 2] if xs else None
@@ -194,12 +235,21 @@ def _task_cores(run, idx, a, b):
 
 
 def uses(item, cfg):
-    """단계의 자원 사용 여부: p95 ≥ dep_min × 사양 또는 활동 시간 ≥ active_min. 모르면 None."""
-    if item.get("p95") is None:
+    """단계의 자원 사용 여부: p95 가 그 노드의 유휴 잡음 문턱을 넘는가. 모르면 None."""
+    if not item or item.get("p95") is None:
         return None
-    if not item.get("spec_GBps"):
-        return item["p95"] >= cfg["nospec_min_GBps"]          # 사양 미상: 잡음과 가를 절대 하한
-    return item["p95"] >= cfg["dep_min"] * item["spec_GBps"] or (item.get("active") or 0) >= cfg["active_min"]
+    thr = item.get("use_threshold_GBps")
+    if thr is None:
+        thr = cfg["noise_mult"] * cfg["noise_min_GBps"]
+    return item["p95"] > thr
+
+
+def excess_threshold(item, cfg):
+    """다른 쪽 몫(관측 − 배경 − 피해 몫)이 '쓴다'로 보일 문턱(GB/s): 유휴 잡음의 noise_mult 배와 피해 자신의
+    흔들림(혼자 p95 − p50) 가운데 큰 쪽."""
+    nz = (item or {}).get("noise_GBps") or cfg["noise_min_GBps"]
+    own = max(0.0, ((item or {}).get("p95") or 0.0) - ((item or {}).get("p50") or 0.0))
+    return max(cfg["noise_mult"] * nz, own)
 
 
 def contention_list(jobs, res_meta, cfg):
@@ -213,8 +263,7 @@ def contention_list(jobs, res_meta, cfg):
                 continue
             if meta["additive"]:
                 spec = meta["spec_GBps"]
-                users = [i for i in items if i.get("p95") is not None
-                         and (i["p95"] >= cfg["share_known"] * spec if spec else i["p95"] >= cfg["nospec_min_GBps"])]
+                users = [i for i in items if uses(i, cfg)]
                 if users:
                     best = max(users, key=lambda i: i.get("p50") or 0)
                     per[job] = {"p50": best.get("p50"), "p95": best.get("p95")}
@@ -244,10 +293,17 @@ def contention_list(jobs, res_meta, cfg):
     return out, nonadd
 
 
-def predict(paths, names=None, spec_path=None, cfg=None):
+def predict(paths, names=None, spec_path=None, cfg=None, idle_paths=()):
     cfg = cfg or dict(DEFAULTS)
     jobs, runs, res_meta, unobserved, spec_notes = {}, [], {}, [], []
     names = list(names or [])
+    idles, idle_runs = {}, []
+    for ip in idle_paths or ():
+        node, nz = idle_noise(ip, cfg)
+        if node in idles:
+            raise ValueError(f"유휴 실행이 같은 노드({node})에 둘이다")
+        idles[node] = nz
+        idle_runs.append({"path": os.path.abspath(ip), "node": node, "resources": len(nz)})
     for k, p in enumerate(paths):
         run = RunIn(p)
         spec, note = load_spec(spec_path, run.node) if spec_path else ({}, None)
@@ -256,7 +312,7 @@ def predict(paths, names=None, spec_path=None, cfg=None):
         resources, unobs = build(run, spec, cfg)
         unobserved += [{"node": run.node, "resource": a, "reason": b} for a, b in unobs]
         fallback = names[k] if k < len(names) else os.path.basename(os.path.normpath(p))
-        got = job_usage(run, resources, cfg, fallback)
+        got = job_usage(run, resources, cfg, fallback, idles.get(run.node))
         if k < len(names) and names[k] and set(got) != {names[k]}:
             if len(got) != 1:
                 raise ValueError(f"{p}: 작업이 여럿({', '.join(got)})이라 --name {names[k]} 로 바꿀 수 없다")
@@ -281,7 +337,7 @@ def predict(paths, names=None, spec_path=None, cfg=None):
     cont, nonadd = contention_list(jobs, res_meta, cfg)
     return {"schema": SCHEMA, "tool_version": VERSION, "created_ms": int(time.time() * 1000), "config": cfg,
             "spec": {"file": os.path.abspath(spec_path) if spec_path else None, "notes": spec_notes},
-            "runs": runs, "resources": res_meta, "jobs": jobs, "contention": cont, "not_additive": nonadd,
+            "runs": runs, "idle": idle_runs, "resources": res_meta, "jobs": jobs, "contention": cont, "not_additive": nonadd,
             "unobserved": unobserved}
 
 
@@ -317,13 +373,13 @@ def cmd_predict(args):
         return 2
     extra = [p for p in (args.spec, args.config) if p]
     out = args.out or "prediction.json"
-    why = check_output(out, protected_paths(args.runs, extra)) or prepare_out_file(out)
+    why = check_output(out, protected_paths(list(args.runs) + list(args.idle or []), extra)) or prepare_out_file(out)
     if why:
         print(why, file=sys.stderr)
         return 2
     names = [n.strip() for n in args.name.split(",")] if args.name else None
     try:
-        pred = predict(args.runs, names, args.spec, cfg)
+        pred = predict(args.runs, names, args.spec, cfg, args.idle or ())
     except (OSError, ValueError) as e:
         print(f"predict: {e}", file=sys.stderr)
         return 2

@@ -262,9 +262,9 @@ def test_memory_without_spec_still_shows_squeezed_demand(tmp_path):
 
 
 def test_without_spec_noise_level_use_is_not_use(tmp_path):
-    # 사양이 없을 때 배경 잡음 수준(0.1 GB/s)의 사용은 쓰는 것이 아니다 → 공유·눌림으로 올라오지 않는다
+    # 작업 전 구간의 잡음(±0.1 GB/s) 안의 사용(0.07 GB/s)은 쓰는 것이 아니다 → 공유·눌림으로 올라오지 않는다
     D0, D1 = "n1/dram:socket:0", "n1/dram:socket:1"
-    v = alone(str(tmp_path / "V"), "V", {"dram0_r": lambda k, t: 1.07 if k >= 10 else 1.0,
+    v = alone(str(tmp_path / "V"), "V", {"dram0_r": lambda k, t: 1.07 if k >= 10 else 1.0 + 0.1 * (k % 2),
                                          "dram1_r": lambda k, t: 16.0 if k >= 10 else 1.0}, rate=10.0)
     m = alone(str(tmp_path / "M"), "M", {"dram0_r": lambda k, t: 1.12 if k >= 10 else 1.0,
                                          "dram1_r": lambda k, t: 19.0 if k >= 10 else 1.0}, cpus="40-47")

@@ -119,11 +119,12 @@
 | `config` | 실제로 쓴 문턱(기본값 + `--config`) |
 | `spec` | `--spec` 파일 경로와 주석(다른 노드의 사양이라 쓰지 않음 등) |
 | `runs` | 입력 실행마다 `path`, `run_id`, `node`, `mode`, `interval_ms`, `skew_known`(표시 시각 보정 가능), `live`(수집 중), `bad_marks`, `jobs` |
+| `idle` | (`--idle`) 유휴 상시 실행마다 `path`, `node`, 잡음을 잰 자원 수 |
 | `resources` | 자원 행 id → `name`, `kind`(`gpu_link`, `nic_line`, `nic_pcie`, `dram`, `nvme`, `cpu`, `gpu_compute`), `location`(`net`·`pcie`·`node`), `direction`, `additive`(수요를 더하나), `pressure`(신호가 압박 단서일 뿐), `spec_GBps`·`spec_source`·`spec_kind`(물리 상한), `rated_GBps`(조건 붙은 정격), `scope`, `neighbors`(같은 경로), `borrow`(사용·공유를 빌려 오는 행), `notes`, `background`, `signals` |
 | `jobs` | 작업 이름 → 단계 목록. 단계마다 `phase`, `instance`(같은 이름의 몇 번째), `start_ms`·`end_ms`(행 시각), `window`(앞뒤를 뺀 분석 창), `open`, `truncated`, `duration_s`, `progress`(`name`, `rate_per_s`, `unit`, `points`, `notes`), `resources`, `cpu` |
-| `jobs[].resources[id]` | 1초 칸 값(배경 뺌)의 `p50`·`p95`·`max`·`mean`, `n_bins`·`bins`, `active`(사양의 5% 이상인 칸 비율), `spread`(긴 창을 펼친 칸 포함), `background`·`background_known`, `signal_base`(위치 신호의 칸 중앙값), `columns`(분자 열) |
+| `jobs[].resources[id]` | 1초 칸 값(배경 뺌)의 `p50`·`p95`·`max`·`mean`, `n_bins`·`bins`, `spread`(긴 창을 펼친 칸 포함), `background`·`background_known`, `signal_base`(위치 신호의 칸 중앙값), `columns`(분자 열). **"쓴다"의 기준**: `idle_median`·`noise_GBps`(유휴 칸의 중앙값과 p99 − 중앙값, 해상도 `noise_min_GBps` 아래로 안 내림), `noise_source`(`idle_run` = `--idle` 실행, `pre_window` = 작업 전 기준 구간에서 시작 직전 1초를 뺀 것, `none`), `use_threshold_GBps`(유휴 중앙값(배경을 뺀 자원은 0) + `noise_mult` × 잡음). `p95`가 이 문턱을 넘으면 쓴다. `active` = 문턱을 넘은 칸 비율 |
 | `jobs[].cpu` | 실제로 일한 CPU 집합(`sets`: `cpus`, `cores`), `cores_p50`, `set_size`, `notes`(배치 바뀜, 넓은 마스크, cgroup 제한 등) |
-| `contention` | 둘 이상의 작업이 쓰는 더할 수 있는 자원마다 `jobs`(작업별 가장 큰 단계의 `p50`·`p95`), `background`, `sum_p50`·`sum_p95`(**단독 분위수의 합**, 동시 최악치), `ratio_p50`·`ratio_p95`(기준 대비), `basis`(`rated` 또는 `physical_upper_bound`), `grade`(`candidate`·`below_threshold`·`spec_unknown`) |
+| `contention` | 둘 이상의 작업이 쓰는(위 기준) 더할 수 있는 자원마다 `jobs`(작업별 가장 큰 단계의 `p50`·`p95`), `background`, `sum_p50`·`sum_p95`(**단독 분위수의 합**, 동시 최악치), `ratio_p50`·`ratio_p95`(기준 대비), `basis`(`rated` 또는 `physical_upper_bound`), `grade`(`candidate`·`below_threshold`·`spec_unknown`) |
 | `not_additive` | 더할 수 없는 공유(CPU 집합 겹침 = 배치상 공유 가능성) |
 | `unobserved` | 열이 없어 행을 만들지 못한 자원과 이유 |
 
@@ -157,7 +158,7 @@
 | `by_location` | 적격 행의 위치 묶음(네트워크 쪽 / PCIe 쪽 / 노드 내부)별 최고 노출도 |
 | `unexplained` | 마지막 줄 "관측 자원으로 설명 안 됨"과 주석 |
 
-행: `resource`, `name`, `kind`, `location`·`location_name`, `direction`, `tier`(`사용·공유`, `관측 부족`, `공유 근거 없음`, `사용 미상`, `피해가 거의 안 씀`), `eligible`, `exposure`(충족 칸 / 판독 칸, 노출 기반 기여도 지표, 저하량의 몫이 아님), `readable`(판독 칸 / 전체 칸), `signal_exposure`, `bins`, `met_s`(근거별 충족 초: `util`·`signal`·`squeeze`), `uses`, `victim`(피해 혼자 `p50`·`p95`·`active`), `shared`·`share_reason`, `residual`·`residual_scaled`(미설명 잔차 추정, 사양 대비, 진행 보정 전·후)·`scale`, `util`·`util_p95`, `compression`(관측 / 혼자 수요 합, 아는 동시 작업이 쓰는 자원에서만), `signals`(이름·규칙·문턱·혼자 기준·평균·최대), `association`(충족 칸 / 미충족 칸의 피해 진행 속도 비), `spec_GBps`·`spec_source`·`rated_GBps`, `scope`, `columns`, `notes`, `why`(묶음에 든 이유, 상한 아래 눌림).
+행: `resource`, `name`, `kind`, `location`·`location_name`, `direction`, `tier`(`사용·공유`, `관측 부족`, `공유 근거 없음`, `사용 미상`, `피해가 거의 안 씀`), `eligible`, `exposure`(충족 칸 / 판독 칸, 노출 기반 기여도 지표, 저하량의 몫이 아님), `readable`(판독 칸 / 전체 칸), `signal_exposure`, `bins`, `met_s`(근거별 충족 초: `util`·`signal`·`squeeze`), `uses`, `victim`(피해 혼자 `p50`·`p95`·`active`), `shared`·`share_reason`, `residual_GBps`·`residual_scaled_GBps`(미설명 잔차 추정, 진행 보정 전·후)·`residual_threshold_GBps`(유휴 잡음의 `noise_mult` 배와 피해 자신의 흔들림 p95 − p50 가운데 큰 쪽, 잔차가 이를 넘으면 공유 근거)·`residual`·`residual_scaled`(사양 대비, 사양이 있을 때)·`scale`, `util`·`util_p95`, `compression`(관측 / 혼자 수요 합, 아는 동시 작업이 쓰는 자원에서만), `signals`(이름·규칙·문턱·혼자 기준·평균·최대), `association`(충족 칸 / 미충족 칸의 피해 진행 속도 비), `spec_GBps`·`spec_source`·`rated_GBps`, `scope`, `columns`, `notes`, `why`(묶음에 든 이유, 상한 아래 눌림).
 
 ## `merge`의 출력
 

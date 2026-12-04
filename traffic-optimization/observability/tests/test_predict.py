@@ -76,13 +76,25 @@ def test_names_rename_and_duplicates(tmp_path):
 
 
 def test_uses_rule():
+    # "쓴다" = p95 가 그 노드의 유휴 잡음 문턱(유휴 중앙값 + 2 × 잡음)을 넘는다. 사양 비율로 거르지 않는다
     cfg = DEFAULTS
-    assert uses({"p95": 2.0, "spec_GBps": 31.5, "active": 0.0}, cfg)         # p95 ≥ 5%
-    assert uses({"p95": 1.0, "spec_GBps": 31.5, "active": 0.2}, cfg)         # 짧지만 활동 20%
-    assert not uses({"p95": 1.0, "spec_GBps": 31.5, "active": 0.05}, cfg)
-    assert uses({"p95": 1.5, "spec_GBps": None}, cfg)                        # 사양 미상: 절대 하한(1 GB/s) 이상
-    assert not uses({"p95": 0.5, "spec_GBps": None}, cfg)                    # 잡음 수준은 쓰는 것이 아니다
-    assert uses({"p95": None}, cfg) is None
+    assert uses({"p95": 0.5, "use_threshold_GBps": 0.2}, cfg)               # 사양의 2% 도 안 되지만 잡음 위
+    assert not uses({"p95": 3.0, "use_threshold_GBps": 4.0}, cfg)           # 잡음 큰 노드(*2 소켓1 메모리 꼴)
+    assert uses({"p95": 0.01}, cfg)                                         # 문턱이 없으면 해상도 2배(0.002)
+    assert uses({"p95": None}, cfg) is None and uses(None, cfg) is None
+
+
+def test_idle_run_sets_the_use_threshold(tmp_path):
+    from runfab import make_run
+    from contention_fab import TOPO, fields
+    idle = make_run(str(tmp_path / "idle"), fields({"dram1_r": lambda i, t: 2.0 + (i % 5) * 0.5}), n=60, topo=TOPO)
+    v = alone(str(tmp_path / "V"), "V", {"dram1_r": lambda k, t: 4.0 if k >= 10 else 2.0}, rate=10.0)
+    it = predict([v], idle_paths=[idle])["jobs"]["V"][0]["resources"]["n1/dram:socket:1"]
+    assert it["noise_source"] == "idle_run" and it["noise_GBps"] == pytest.approx(1.0, abs=0.05)   # p99 4.0 − 중앙값 3.0
+    assert it["use_threshold_GBps"] == pytest.approx(2.0, abs=0.1) and it["p50"] == pytest.approx(2.0)
+    assert not uses(it, DEFAULTS)                                           # 배경 위 2 GB/s 는 이 노드 잡음 안
+    it2 = predict([v])["jobs"]["V"][0]["resources"]["n1/dram:socket:1"]     # 유휴 실행이 없으면 작업 전 구간
+    assert it2["noise_source"] == "pre_window" and uses(it2, DEFAULTS)
 
 
 def test_config_rejects_unknown_and_non_numbers(tmp_path):

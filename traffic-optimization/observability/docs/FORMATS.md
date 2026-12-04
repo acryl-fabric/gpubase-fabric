@@ -1,6 +1,6 @@
 # 출력 형식 (v1alpha1)
 
-`collect`·`summarize`·`topo`·`merge`·`predict`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
+`collect`·`summarize`·`topo`·`merge`·`predict`·`rank`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
 
 예제 실행 폴더 세 벌이 [tests/examples/](../tests/examples/)에 있다(합성 데이터): `normal`(정상), `partial`(한 대상이 도중에 사라짐), `idle`(아무 일도 없는 노드). 표준 `csv`·`json` 모듈만으로 읽힌다.
 
@@ -126,6 +126,36 @@
 | `contention` | 둘 이상의 작업이 쓰는 더할 수 있는 자원마다 `jobs`(작업별 가장 큰 단계의 `p50`·`p95`), `background`, `sum_p50`·`sum_p95`(**단독 분위수의 합**, 동시 최악치), `ratio_p50`·`ratio_p95`(기준 대비), `basis`(`rated` 또는 `physical_upper_bound`), `grade`(`candidate`·`below_threshold`·`spec_unknown`) |
 | `not_additive` | 더할 수 없는 공유(CPU 집합 겹침 = 배치상 공유 가능성) |
 | `unobserved` | 열이 없어 행을 만들지 못한 자원과 이유 |
+
+## `rank`의 출력 (`rank.json`)
+
+`gpubase-fabric.contention-rank/v1alpha1`. 같이 돌린 상시 실행에서 피해 작업이 먼저 볼 자원 묶음과 근거다. **원인 판정이 아니다.** 근본 원인 분석은 사람이 한다. 유한하지 않은 수는 `null`.
+
+| 키 | 뜻 |
+|---|---|
+| `victim`, `config` | 피해 작업, 실제로 쓴 문턱(`prediction.json`의 설정 위에 `--config`) |
+| `prediction` | 입력 `prediction.json`의 스키마·실행 id·설정 |
+| `corun` | 같이 돈 실행의 경로·id·노드, `skew_known`, `live` |
+| `notes`, `unobserved` | 맞출 수 없는 노드 등 주의, 열이 없는 자원 |
+| `windows` | 창 목록(아래) |
+| `merged` | 피해 단계와 활동 조합이 같은 창이 둘 이상이면 칸을 모은 결과(`windows` = 합친 창 수), 키는 창과 같다 |
+
+창: 피해 구간을 아는 동시 작업(`prediction.json`에 혼자 프로파일이 있는 작업) 구간의 경계로 나눈 조각.
+
+| 키 | 뜻 |
+|---|---|
+| `victim_phase`, `victim_instance`, `start_ms`, `end_ms`, `window` | 피해 단계와 인스턴스, 조각 경계, 앞뒤를 뺀 분석 창 |
+| `active` | 함께 돈 아는 작업 `[작업, 단계]`. 비면 동시 작업을 모름 |
+| `mode` | `K`(아는 동시 작업 있음) / `U`(모름: 미설명 잔차로만) |
+| `open`, `truncated`, `notes` | 열린 구간, 보관 범위 밖으로 잘림, 창 짧음 등 |
+| `progress`, `reference_slowdown` | 피해 진행 속도와 혼자 같은 단계 대비 변화(참고값, 문턱 없음) |
+| `first` | 먼저 볼 묶음: `resources`(자원 id), `shape`(`단독`·`공동 우선`·`없음`) |
+| `hints` | 묶음이 비었을 때 참고 줄: 압박 단서(공유 근거 미확인), 붐빔 없는 최고 사용률 공유 자원 |
+| `rows` | 자원 행(아래), 묶음 순서대로 |
+| `by_location` | 적격 행의 위치 묶음(네트워크 쪽 / PCIe 쪽 / 노드 내부)별 최고 노출도 |
+| `unexplained` | 마지막 줄 "관측 자원으로 설명 안 됨"과 주석 |
+
+행: `resource`, `name`, `kind`, `location`·`location_name`, `direction`, `tier`(`사용·공유`, `관측 부족`, `공유 근거 없음`, `사용 미상`, `피해가 거의 안 씀`), `eligible`, `exposure`(충족 칸 / 판독 칸, 노출 기반 기여도 지표, 저하량의 몫이 아님), `readable`(판독 칸 / 전체 칸), `signal_exposure`, `bins`, `met_s`(근거별 충족 초: `util`·`signal`·`squeeze`), `uses`, `victim`(피해 혼자 `p50`·`p95`·`active`), `shared`·`share_reason`, `residual`·`residual_scaled`(미설명 잔차 추정, 사양 대비, 진행 보정 전·후)·`scale`, `util`·`util_p95`, `compression`(관측 / 혼자 수요 합, 아는 동시 작업이 쓰는 자원에서만), `signals`(이름·규칙·문턱·혼자 기준·평균·최대), `association`(충족 칸 / 미충족 칸의 피해 진행 속도 비), `spec_GBps`·`spec_source`·`rated_GBps`, `scope`, `columns`, `notes`, `why`(묶음에 든 이유, 상한 아래 눌림).
 
 ## `merge`의 출력
 

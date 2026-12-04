@@ -188,6 +188,17 @@ def parser():
     pd.add_argument("--out", metavar="FILE", help="쓸 파일(기본 prediction.json, '-' 이면 표준 출력에 JSON 만)")
     pd.set_defaults(func=_predict)
 
+    rk = sub.add_parser("rank", help="먼저 볼 자원(같이 돌린 상시 실행)", description="같이 돌린 상시 실행에서 피해 작업마다 "
+                        "먼저 볼 자원 묶음과 근거(사용·공유·노출도·압축·위치 신호)를 낸다. 원인을 판정하지 않는다")
+    rk.add_argument("prediction", metavar="PREDICTION", help="predict 가 쓴 prediction.json")
+    rk.add_argument("corun", metavar="CORUN", help="같이 돌린 상시 collect 실행 폴더(작업들이 PROF_MARK 로 구간을 남김)")
+    rk.add_argument("--victim", required=True, metavar="NAME", help="피해 작업 이름(prediction.json 의 작업)")
+    rk.add_argument("--from", dest="from_", metavar="T", help="표시 대신 이 구간(UTC ms 또는 ISO). 동시 작업은 모름으로 본다")
+    rk.add_argument("--to", metavar="T", help="구간 끝")
+    rk.add_argument("--config", metavar="FILE", help="문턱 설정(JSON). prediction.json 의 설정을 덮는다")
+    rk.add_argument("--out", metavar="FILE", help="쓸 파일(기본 rank.json, '-' 이면 표준 출력에 JSON 만)")
+    rk.set_defaults(func=_rank)
+
     m = sub.add_parser("mark", help="구간 표시·진행량 남기기", description="작업 안에서 구간 표시나 진행량을 남긴다(환경 변수 "
                        "PROF_MARK 의 파일에 한 줄). PROF_MARK 가 없으면 아무것도 하지 않는다")
     m.add_argument("kind", choices=("start", "end", "mark", "progress"),
@@ -208,6 +219,11 @@ def _mark(args, env=None):
 def _predict(args, env=None):
     from .contention import cmd_predict
     return cmd_predict(args)
+
+
+def _rank(args, env=None):
+    from .rank import cmd_rank
+    return cmd_rank(args)
 
 
 def _summarize(args, env=None):

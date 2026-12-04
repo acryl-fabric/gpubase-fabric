@@ -50,9 +50,9 @@ DEFAULTS = {
 ACTIVE_SHARE = 0.05
 
 
-def load_config(path):
-    """기본값 위에 설정 파일(JSON 객체)을 덮는다. 모르는 키나 수가 아닌 값은 ValueError."""
-    cfg = dict(DEFAULTS)
+def load_config(path, base=None):
+    """기본값(또는 base) 위에 설정 파일(JSON 객체)을 덮는다. 모르는 키나 수가 아닌 값은 ValueError."""
+    cfg = dict(base or DEFAULTS)
     if not path:
         return cfg
     with open(path, encoding="utf-8") as f:

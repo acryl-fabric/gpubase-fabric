@@ -178,6 +178,16 @@ def parser():
     s.add_argument("--out", metavar="FILE", help="쓸 파일(기본 DIR/summary.json, '-' 이면 표준 출력)")
     s.set_defaults(func=_summarize)
 
+    pd = sub.add_parser("predict", help="경합 자원 목록(혼자 프로파일들)", description="작업마다 혼자 돌린 실행 폴더로 "
+                        "작업·단계별 자원 사용과, 둘 이상의 작업이 함께 쓰는 자원의 수요 합(단독 분위수의 합) / 사양을 낸다. "
+                        "같이 돌리기 전의 주의 목록이지 판정이 아니다")
+    pd.add_argument("runs", nargs="+", metavar="RUN", help="작업 하나씩 혼자 돌린 collect 실행 폴더(1개 이상)")
+    pd.add_argument("--name", metavar="A,B,...", help="실행 순서대로 작업 이름(표시가 없거나 이름을 바꿀 때)")
+    pd.add_argument("--spec", metavar="FILE", help="관리자가 준 사양(spec.json: 소켓 메모리, NVMe 정격 등)")
+    pd.add_argument("--config", metavar="FILE", help="문턱 설정(JSON). 기본값을 덮는다")
+    pd.add_argument("--out", metavar="FILE", help="쓸 파일(기본 prediction.json, '-' 이면 표준 출력에 JSON 만)")
+    pd.set_defaults(func=_predict)
+
     m = sub.add_parser("mark", help="구간 표시·진행량 남기기", description="작업 안에서 구간 표시나 진행량을 남긴다(환경 변수 "
                        "PROF_MARK 의 파일에 한 줄). PROF_MARK 가 없으면 아무것도 하지 않는다")
     m.add_argument("kind", choices=("start", "end", "mark", "progress"),
@@ -193,6 +203,11 @@ def parser():
 def _mark(args, env=None):
     from .marks import cmd_mark
     return cmd_mark(args)
+
+
+def _predict(args, env=None):
+    from .contention import cmd_predict
+    return cmd_predict(args)
 
 
 def _summarize(args, env=None):

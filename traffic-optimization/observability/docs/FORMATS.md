@@ -1,6 +1,6 @@
 # 출력 형식 (v1alpha1)
 
-`collect`·`summarize`·`topo`·`merge`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
+`collect`·`summarize`·`topo`·`merge`·`predict`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
 
 예제 실행 폴더 세 벌이 [tests/examples/](../tests/examples/)에 있다(합성 데이터): `normal`(정상), `partial`(한 대상이 도중에 사라짐), `idle`(아무 일도 없는 노드). 표준 `csv`·`json` 모듈만으로 읽힌다.
 
@@ -108,6 +108,24 @@
 ## `topology.json`
 
 `schema`, `node`, `sources`(무엇으로 만들었나), `sockets`, `numa`(CPU 목록, `smt` = 하이퍼스레드 짝 묶음 목록(sysfs `thread_siblings_list`, 하나라도 못 읽으면 `null`)), `host_bridges`, `bridges`(역할: 루트 포트, 스위치 상·하향 포트, PCI 브리지), `devices`(종류, 링크, NUMA, netdev·RDMA 포트·블록 장치, GPU 세부, `label`·`label_source` = 사람이 보는 이름과 출처: GPU는 `GPU<n>`(`nvidia-smi` 번호, 모든 GPU에 번호가 없으면 BDF 순서 `bus_order`), NVMe는 커널 컨트롤러 이름 `nvme<n>`(`kernel`), 그 밖의 장치와 VF는 `null`. 이름은 표시에만 쓰고 id·열·자원 키는 BDF 그대로다), `links`(양 끝 최대 속도·폭, `cap_GBps` = 방향당 용량, 현재 속도·폭), `netdevs`(협상 속도, `line_GBps`), `rdma_ports`(링크 계층, 그 포트의 netdev와 출처), `pairs`(장치 쌍 관계와 공유 링크).
+
+## `predict`의 출력 (`prediction.json`)
+
+`gpubase-fabric.contention-prediction/v1alpha1`. 작업마다 혼자 돌린 실행 폴더로 만든 작업·단계별 자원 사용과 경합 자원 목록이다. 같이 돌리기 전의 주의 목록이지 판정이 아니다. 유한하지 않은 수는 `null`로 쓴다(엄격한 JSON).
+
+| 키 | 뜻 |
+|---|---|
+| `schema`, `tool_version`, `created_ms` | 식별 |
+| `config` | 실제로 쓴 문턱(기본값 + `--config`) |
+| `spec` | `--spec` 파일 경로와 주석(다른 노드의 사양이라 쓰지 않음 등) |
+| `runs` | 입력 실행마다 `path`, `run_id`, `node`, `mode`, `interval_ms`, `skew_known`(표시 시각 보정 가능), `live`(수집 중), `bad_marks`, `jobs` |
+| `resources` | 자원 행 id → `name`, `kind`(`gpu_link`, `nic_line`, `nic_pcie`, `dram`, `nvme`, `cpu`, `gpu_compute`), `location`(`net`·`pcie`·`node`), `direction`, `additive`(수요를 더하나), `pressure`(신호가 압박 단서일 뿐), `spec_GBps`·`spec_source`·`spec_kind`(물리 상한), `rated_GBps`(조건 붙은 정격), `scope`, `neighbors`(같은 경로), `borrow`(사용·공유를 빌려 오는 행), `notes`, `background`, `signals` |
+| `jobs` | 작업 이름 → 단계 목록. 단계마다 `phase`, `instance`(같은 이름의 몇 번째), `start_ms`·`end_ms`(행 시각), `window`(앞뒤를 뺀 분석 창), `open`, `truncated`, `duration_s`, `progress`(`name`, `rate_per_s`, `unit`, `points`, `notes`), `resources`, `cpu` |
+| `jobs[].resources[id]` | 1초 칸 값(배경 뺌)의 `p50`·`p95`·`max`·`mean`, `n_bins`·`bins`, `active`(사양의 5% 이상인 칸 비율), `spread`(긴 창을 펼친 칸 포함), `background`·`background_known`, `signal_base`(위치 신호의 칸 중앙값), `columns`(분자 열) |
+| `jobs[].cpu` | 실제로 일한 CPU 집합(`sets`: `cpus`, `cores`), `cores_p50`, `set_size`, `notes`(배치 바뀜, 넓은 마스크, cgroup 제한 등) |
+| `contention` | 둘 이상의 작업이 쓰는 더할 수 있는 자원마다 `jobs`(작업별 가장 큰 단계의 `p50`·`p95`), `background`, `sum_p50`·`sum_p95`(**단독 분위수의 합**, 동시 최악치), `ratio_p50`·`ratio_p95`(기준 대비), `basis`(`rated` 또는 `physical_upper_bound`), `grade`(`candidate`·`below_threshold`·`spec_unknown`) |
+| `not_additive` | 더할 수 없는 공유(CPU 집합 겹침 = 배치상 공유 가능성) |
+| `unobserved` | 열이 없어 행을 만들지 못한 자원과 이유 |
 
 ## `merge`의 출력
 

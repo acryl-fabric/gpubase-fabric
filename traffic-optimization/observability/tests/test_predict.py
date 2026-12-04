@@ -1,0 +1,122 @@
+# Copyright 2026 ACRYL Inc. and the JONATHAN GPUBASE Fabric contributors
+# SPDX-License-Identifier: MPL-2.0
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""predict: 작업·단계별 자원 사용, 배경, 진행 속도, 경합 자원 목록과 등급, 이름, 설정, 출력 형식·보호."""
+import json
+import os
+
+import pytest
+
+from contention_fab import G0, ND, alone
+from observability.__main__ import main
+from observability.contention import DEFAULTS, load_config, predict, uses
+
+
+def _strict(text):
+    def bad(x):
+        raise ValueError(x)
+    return json.loads(text, parse_constant=bad)
+
+
+def _pair(tmp_path):
+    v = alone(str(tmp_path / "V"), "V", {"g0_out": 15.8, "g0_in": 3.2, "tx_phy": 13.4,
+                                         "dram0_r": lambda i, t: 1.0}, rate=100.0)
+    x = alone(str(tmp_path / "INT"), "INT", {"g0_out": lambda i, t: 29.3 if i >= 10 else 0.0,
+                                             "dram0_r": lambda i, t: 27.0 if i >= 10 else 1.0}, cpus="40-47")
+    return v, x
+
+
+def test_usage_background_and_progress(tmp_path):
+    v, x = _pair(tmp_path)
+    p = predict([v, x])
+    ph = p["jobs"]["V"][0]
+    assert ph["phase"] == "run" and ph["instance"] == 1
+    assert ph["progress"]["rate_per_s"] == pytest.approx(100.0) and ph["progress"]["unit"] == "steps"
+    g = ph["resources"][f"n1/gpu_link:{G0}/out"]
+    assert g["p50"] == pytest.approx(15.8) and g["spec_GBps"] == 31.5 and g["active"] == 1.0
+    d = p["jobs"]["INT"][0]["resources"]["n1/dram:socket:0"]
+    assert d["background"] == pytest.approx(1.0) and d["p50"] == pytest.approx(26.0)   # 배경 1 을 뺀다
+    assert d["spec_GBps"] is None                                                     # spec.json 없음
+    assert ph["cpu"]["sets"][0]["cpus"] == "32-39" and ph["cpu"]["set_size"] == 8
+
+
+def test_contention_list_grades(tmp_path):
+    v, x = _pair(tmp_path)
+    p = predict([v, x])
+    by = {c["resource"]: c for c in p["contention"]}
+    g = by[f"n1/gpu_link:{G0}/out"]
+    assert g["grade"] == "candidate" and g["ratio_p50"] == pytest.approx((15.8 + 29.3) / 31.5, rel=1e-3)
+    assert f"n1/nic_line:{ND}/tx" not in by                  # INT 는 회선을 안 쓴다
+    assert "n1/dram:socket:0" not in by                      # V 는 배경만(메모리를 안 쓴다)
+    assert p["not_additive"] == []                           # CPU 집합이 겹치지 않는다
+
+
+def test_spec_file_and_cpu_overlap(tmp_path):
+    v = alone(str(tmp_path / "V"), "V", {"dram0_r": lambda i, t: 20.0 if i >= 10 else 1.0})
+    m = alone(str(tmp_path / "M"), "M", {"dram0_r": lambda i, t: 30.0 if i >= 10 else 1.0}, cpus="36-39")
+    sp = tmp_path / "spec.json"
+    sp.write_text(json.dumps({"node": "n1", "resources": {"socket:0/dram": {"GBps": 42.7, "kind": "physical_upper_bound"}}}))
+    p = predict([v, m], spec_path=str(sp))
+    c = {c["resource"]: c for c in p["contention"]}["n1/dram:socket:0"]
+    assert c["grade"] == "candidate" and c["sum_p50"] == pytest.approx(1.0 + 19.0 + 29.0)   # 배경은 한 번
+    assert p["not_additive"][0]["jobs"] == ["V", "M"] and p["not_additive"][0]["overlap_cpus"] == 4
+
+
+def test_names_rename_and_duplicates(tmp_path):
+    a = alone(str(tmp_path / "a"), "A", {"g0_out": 5.0})
+    b = alone(str(tmp_path / "b"), "A", {"g0_out": 5.0})
+    with pytest.raises(ValueError, match="두 실행"):
+        predict([a, b])
+    p = predict([a, b], names=["A", "B"])
+    assert set(p["jobs"]) == {"A", "B"}
+
+
+def test_uses_rule():
+    cfg = DEFAULTS
+    assert uses({"p95": 2.0, "spec_GBps": 31.5, "active": 0.0}, cfg)         # p95 ≥ 5%
+    assert uses({"p95": 1.0, "spec_GBps": 31.5, "active": 0.2}, cfg)         # 짧지만 활동 20%
+    assert not uses({"p95": 1.0, "spec_GBps": 31.5, "active": 0.05}, cfg)
+    assert uses({"p95": 0.5, "spec_GBps": None}, cfg)                        # 사양 미상: 쓰는지만
+    assert uses({"p95": None}, cfg) is None
+
+
+def test_config_rejects_unknown_and_non_numbers(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text('{"busy": 0.8}')
+    assert load_config(str(p))["busy"] == 0.8
+    p.write_text('{"nope": 1}')
+    with pytest.raises(ValueError, match="모르는"):
+        load_config(str(p))
+    p.write_text('{"busy": "high"}')
+    with pytest.raises(ValueError, match="수여야"):
+        load_config(str(p))
+
+
+def test_cli_json_only_on_stdout_and_strict(tmp_path, capsys):
+    v, x = _pair(tmp_path)
+    assert main(["predict", v, x, "--out", "-"]) == 0
+    doc = _strict(capsys.readouterr().out)
+    assert doc["schema"] == "gpubase-fabric.contention-prediction/v1alpha1"
+    assert [r["jobs"] for r in doc["runs"]] == [["V"], ["INT"]]
+
+
+def test_cli_writes_file_and_refuses_inputs(tmp_path, capsys):
+    v, x = _pair(tmp_path)
+    out = str(tmp_path / "pred.json")
+    assert main(["predict", v, x, "--out", out]) == 0
+    assert "경합 자원 목록" in capsys.readouterr().out and os.path.exists(out)
+    assert main(["predict", v, x, "--out", os.path.join(v, "run.json")]) == 2
+    assert "입력" in capsys.readouterr().err
+
+
+def test_no_marks_uses_task_window_and_name(tmp_path):
+    from runfab import make_run
+    from contention_fab import TOPO, fields, tick
+    d = make_run(str(tmp_path / "plain"), fields({"g0_out": 7.0}), n=30, topo=TOPO,
+                 task={"start_ms": tick(5), "end_ms": tick(29)})
+    p = predict([d], names=["W"])
+    assert list(p["jobs"]) == ["W"] and p["jobs"]["W"][0]["phase"] == ""

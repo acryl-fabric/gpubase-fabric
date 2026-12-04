@@ -73,7 +73,7 @@ def alone(d, job, series, n=50, pre=10, phase="run", rate=None, cpus="32-39", co
     return make_run(d, fields(s, task=True), n=n, marks=marks, topo=TOPO, task=task, mode="profile", node=node)
 
 
-def corun(d, victim, blocks, series, n=120, vrate=None, node="n1"):
+def corun(d, victim, blocks, series, n=120, vrate=None, node="n1", extra_marks=()):
     """같이 돌린 상시 실행: 피해(victim) 구간은 처음부터 끝까지, blocks = [(작업, 시작 줄, 끝 줄)].
     vrate(i) = 줄 i 의 피해 진행 속도(steps/s) → 누적 진행량으로 남긴다."""
     marks = [(tick(0), "start", f"{victim}/run")]
@@ -85,6 +85,7 @@ def corun(d, victim, blocks, series, n=120, vrate=None, node="n1"):
             marks.append((tick(i), "progress", f"{victim}/run", round(cum, 6), "steps"))
             cum += vrate(i)
     marks.append((tick(n - 1), "end", f"{victim}/run"))
+    marks += list(extra_marks)
     marks.sort(key=lambda m: m[0])
     return make_run(d, fields(series), n=n, marks=marks, topo=TOPO, node=node)
 

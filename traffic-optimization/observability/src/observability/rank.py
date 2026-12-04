@@ -427,6 +427,120 @@ def rank(pred, co_path, victim, cfg=None, frm=None, to=None):
             "windows": out_ws, "merged": merged}
 
 
+# ------------------------------------------------------------------ 대조·상대 노드
+
+def _latency_ms(run, victim, a, b):
+    """피해가 남긴 지연 표시(mark `<피해>/latency`, 단위 ms)의 [a, b] 중앙값. 없으면 None."""
+    xs = [e.value for e in run.marks if e.kind == "mark" and e.name == f"{victim}/latency" and e.value is not None
+          and (e.unit or "") == "ms" and a <= e.t_ms <= b]
+    return _median(xs)
+
+
+def _combo_rates(run, victim, known, cfg):
+    """실행의 창을 (피해 단계, 활동 조합)으로 모아 → {조합: (진행 속도 평균, 단위, 지연 ms)}."""
+    out = {}
+    for w in windows(run, victim, known, cfg):
+        a, b = w["window"]
+        pname = next((n for n in run.progress if split_name(n)[0] == victim and
+                      (w["victim_phase"] is None or split_name(n)[1] == w["victim_phase"])), None)
+        rate, unit = (run.progress_rate(pname, a, b)[:2]) if pname else (None, None)
+        out.setdefault((w["victim_phase"], tuple(map(tuple, w["active"]))), []).append((rate, unit, _latency_ms(run, victim, a, b)))
+    res = {}
+    for k, lst in out.items():
+        rates = [r for r, _, _ in lst if r is not None]
+        units = {u for r, u, _ in lst if r is not None}
+        lats = [x for _, _, x in lst if x is not None]
+        res[k] = (sum(rates) / len(rates) if rates and len(units) == 1 else None, units.pop() if len(units) == 1 else None,
+                  _median(lats))
+    return res
+
+
+def control_recovery(pred, co_path, control_path, changed, victim, cfg):
+    """대조 실행(사람이 자원 하나만 떼고 다시 돌림) → 조합마다 처리량·지연 회복분."""
+    jobs = pred.get("jobs") or {}
+    known = [j for j in jobs if j != victim]
+    co, ct = RunIn(co_path), RunIn(control_path)
+    a_co, a_ct = _combo_rates(co, victim, known, cfg), _combo_rates(ct, victim, known, cfg)
+    items = []
+    for key, (r_co, u_co, l_co) in a_co.items():
+        vphase, active = key
+        if not active:
+            continue
+        r_ct, u_ct, l_ct = a_ct.get(key, (None, None, None))
+        ph = alone_phase(pred, victim, vphase) or {}
+        r_al = (ph.get("progress") or {}).get("rate_per_s")
+        u_al = (ph.get("progress") or {}).get("unit")
+        notes = []
+        thr = share = None
+        if key not in a_ct:
+            notes.append("대조 실행에 같은 조합의 창이 없다")
+        if r_co is not None and r_ct is not None and u_co == u_ct:
+            thr = r_ct - r_co
+            if r_al is not None and u_al == u_co:
+                den = r_al - r_co
+                if den >= cfg["min_recovery_den"] * r_al:
+                    share = thr / den
+                    if share < 0 or share > 1:
+                        notes.append("0~1 밖: 다른 변화가 섞였을 수 있다")
+                else:
+                    notes.append("저하가 작아 비율을 내지 않는다(절대 회복만)")
+            else:
+                notes.append("혼자 진행 속도가 없거나 단위가 달라 비율을 내지 않는다")
+        elif r_co is not None or r_ct is not None:
+            notes.append("진행 속도가 한쪽에만 있거나 단위가 달라 처리량 회복을 내지 않는다")
+        items.append({"victim_phase": vphase, "active": [list(x) for x in active], "unit": u_co,
+                      "rate_alone": r_al, "rate_corun": r_co, "rate_control": r_ct, "throughput_recovery": thr,
+                      "recovery_share": share, "latency_corun_ms": l_co, "latency_control_ms": l_ct,
+                      "latency_recovery_ms": (l_co - l_ct) if l_co is not None and l_ct is not None else None,
+                      "notes": notes})
+    return {"control": os.path.abspath(control_path), "run_id": ct.run_id, "changed": changed,
+            "note": "바뀐 경로 범위에 한정한다. 대조가 의도한 경로를 실제로 갈랐는지는 사람이 적는다",
+            "per_combination": items}
+
+
+PAUSE_TIME = ("tx", "rx")
+
+
+def peer_evidence(doc, peer_path, port=None, aligned=False):
+    """상대 노드 실행의 흐름 제어(멈춘 시간 %, pause 프레임/초)를 창마다 붙인다(순위 키에는 넣지 않음).
+    상대의 tx = 상대가 우리를 멈춤(우리 송신 행의 단서), rx = 우리가 상대를 멈춤(우리 수신 행의 단서)."""
+    peer = RunIn(peer_path)
+    targets = sorted({c["target"] for c in peer.columns if c.get("channel") == "pause"
+                      and (c.get("metric") or "").endswith(("_pause_time", "pause_frames", "_pause_frames_all"))})
+    if port:
+        port = port if port.startswith("netdev:") else f"netdev:{port}"
+        if port not in targets:
+            raise ValueError(f"상대 실행에 포트 {port} 의 흐름 제어 열이 없다(있는 포트: {', '.join(targets) or '없음'})")
+    elif len(targets) == 1:
+        port = targets[0]
+    else:
+        raise ValueError("상대 실행의 포트가 하나가 아니다: --peer-port 로 정한다 (" + ", ".join(targets) + ")")
+    idx = Index(peer)
+    cols = {d: {"time": [c for c in peer.columns if c.get("target") == port and c.get("channel") == "pause"
+                         and (c.get("metric") or "").startswith(f"{d}_global") and c["metric"].endswith("_pause_time")],
+                "frames": [c for c in peer.columns if c.get("target") == port and c.get("channel") == "pause"
+                           and c.get("metric") in (f"{d}_pause_frames_all", f"{d}_global_pause_frames")]}
+            for d in PAUSE_TIME}
+    from .regrid import regrid
+
+    def mean(col_list, a, b):
+        if not col_list:
+            return None
+        xs = [c.value for c in regrid(idx, col_list[0], a, b) if c.value is not None]
+        return sum(xs) / len(xs) if xs else None
+    note = "두 노드 시계가 맞다고 사용자가 밝힘" if aligned else "노드 사이 시계 정렬 미확인: 시간 미정렬 참고값"
+    for w in doc["windows"]:
+        a, b = w["window"]
+        w["peer"] = {"node": peer.node, "port": port, "aligned": aligned, "note": note,
+                     "peer_paused_us_pct": mean(cols["tx"]["time"], a, b),
+                     "we_paused_peer_pct": mean(cols["rx"]["time"], a, b),
+                     "peer_sent_pause_per_s": mean(cols["tx"]["frames"], a, b),
+                     "peer_received_pause_per_s": mean(cols["rx"]["frames"], a, b)}
+    doc["peer"] = {"path": os.path.abspath(peer_path), "run_id": peer.run_id, "node": peer.node, "port": port,
+                   "aligned": aligned, "note": note}
+    return doc
+
+
 # ------------------------------------------------------------------ 출력
 
 def _fmt_row(r):
@@ -480,6 +594,22 @@ def table(doc):
         for r in rest:
             lines.append(f"  [{r['tier']}] {_fmt_row(r)}")
         lines.append(f"  마지막 줄: {w['unexplained']['name']} — {w['unexplained']['note']}")
+        pe = w.get("peer")
+        if pe and pe.get("peer_paused_us_pct") is not None:
+            lines.append(f"  상대 노드 {pe['node']}: 우리 송신을 멈춘 시간 {pe['peer_paused_us_pct']:.2f}% ({pe['note']})")
+    rec = doc.get("recovery")
+    if rec:
+        lines.append(f"대조 실험(바꾼 자원: {rec['changed']}):")
+        for it in rec["per_combination"]:
+            act = ", ".join(f"{j}/{p}" if p else j for j, p in it["active"])
+            parts = []
+            if it["throughput_recovery"] is not None:
+                parts.append(f"처리량 회복 {it['throughput_recovery']:+.3g} {it['unit']}/s")
+            if it["recovery_share"] is not None:
+                parts.append(f"저하의 {100 * it['recovery_share']:.0f}%")
+            if it["latency_recovery_ms"] is not None:
+                parts.append(f"지연 회복 {it['latency_recovery_ms']:+.3g} ms")
+            lines.append(f"  함께 {act}: " + (", ".join(parts) or "계산 못 함") + "".join(f" ({n})" for n in it["notes"]))
     return "\n".join(lines) + "\n"
 
 
@@ -497,14 +627,22 @@ def cmd_rank(args):
         print("rank: --from 과 --to 는 함께, to > from", file=sys.stderr)
         return 2
     out = args.out or "rank.json"
-    prot = protected_paths([args.corun] + [r.get("path") for r in pred.get("runs") or [] if r.get("path")],
+    prot = protected_paths([args.corun] + [r.get("path") for r in pred.get("runs") or [] if r.get("path")]
+                           + [p for p in (args.control, args.peer) if p],
                            [args.prediction] + ([args.config] if args.config else []))
     why = check_output(out, prot) or prepare_out_file(out)
     if why:
         print(why, file=sys.stderr)
         return 2
+    if (args.control is None) != (args.control_changed is None):
+        print("rank: --control 과 --control-changed 는 함께 준다", file=sys.stderr)
+        return 2
     try:
         doc = rank(pred, args.corun, args.victim, cfg, frm, to)
+        if args.control:
+            doc["recovery"] = control_recovery(pred, args.corun, args.control, args.control_changed, args.victim, cfg)
+        if args.peer:
+            peer_evidence(doc, args.peer, args.peer_port, args.peer_clock_ok)
     except (OSError, ValueError) as e:
         print(f"rank: {e}", file=sys.stderr)
         return 2

@@ -139,6 +139,8 @@
 | `notes`, `unobserved` | 맞출 수 없는 노드 등 주의, 열이 없는 자원 |
 | `windows` | 창 목록(아래) |
 | `merged` | 피해 단계와 활동 조합이 같은 창이 둘 이상이면 칸을 모은 결과(`windows` = 합친 창 수), 키는 창과 같다 |
+| `recovery` | (`--control`) 대조 실행 경로·id, 바꾼 자원(`changed`, 사람이 적음), 조합마다 `rate_alone`·`rate_corun`·`rate_control`(진행 단위/초), `throughput_recovery`(대조 − 같이, 늘 낸다), `recovery_share`(회복 / (혼자 − 같이), 혼자 기준이 같은 단위이고 분모가 혼자의 2% 이상일 때만), `latency_corun_ms`·`latency_control_ms`·`latency_recovery_ms`(같이 − 대조, 피해가 `mark <피해>/latency 값 --unit ms`를 남겼을 때만), `notes`(0~1 밖, 분모 작음, 같은 조합 없음) |
+| `peer` | (`--peer`) 상대 노드 실행·포트, `aligned`(`--peer-clock-ok`로 사용자가 밝혔을 때만 참), 주석. 창마다 `peer`에 상대가 우리를 멈춘 시간 %(상대의 tx), 우리가 상대를 멈춘 시간 %(상대의 rx), pause 프레임/초. 순위에는 쓰지 않는다 |
 
 창: 피해 구간을 아는 동시 작업(`prediction.json`에 혼자 프로파일이 있는 작업) 구간의 경계로 나눈 조각.
 

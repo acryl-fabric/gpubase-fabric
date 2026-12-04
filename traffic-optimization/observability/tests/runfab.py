@@ -51,8 +51,10 @@ def topology(node="n1", gpus=(), nics=(), nvmes=(), sockets=2):
 
 
 def make_run(d, fields, n=60, interval_ms=1000, periods=None, marks=(), node="n1", mode="always", skew_ms=0,
-             topo=None, task=None, statuses=None, t0=T0, extra_run=None, clock=True, partial_tail=False):
-    """d 에 실행 폴더를 만든다. periods = {묶음: 주기 ms}(기본 간격). statuses = {(줄 번호, 묶음): 상태}."""
+             topo=None, task=None, statuses=None, t0=T0, extra_run=None, clock=True, partial_tail=False,
+             late_rows=()):
+    """d 에 실행 폴더를 만든다. periods = {묶음: 주기 ms}(기본 간격). statuses = {(줄 번호, 묶음): 상태}.
+    late_rows = window_ok=0 으로 둘 줄 번호."""
     os.makedirs(d, exist_ok=True)
     groups = []
     for f in fields:
@@ -65,7 +67,8 @@ def make_run(d, fields, n=60, interval_ms=1000, periods=None, marks=(), node="n1
     last = {g: None for g in groups}
     for i in range(n):
         tick = t0 + (i + 1) * interval_ms
-        row = {"tick_ms": tick, "t_end": "", "skipped_ticks": 0, "window_ok": 1, "read_ms": 1.0}
+        row = {"tick_ms": tick, "t_end": "", "skipped_ticks": 0, "window_ok": 0 if i in late_rows else 1,
+               "read_ms": 1.0}
         for g in groups:
             per = periods.get(g, interval_ms)
             due = (tick - t0) % per == 0

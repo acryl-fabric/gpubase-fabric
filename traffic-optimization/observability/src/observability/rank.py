@@ -43,7 +43,7 @@ import time
 from . import VERSION
 from .contention import DEFAULTS, clean, dumps, excess_threshold, load_config, uses
 from .regrid import Index
-from .resources import LOCATIONS, build, numerator, signal_values
+from .resources import LOCATIONS, SET_SIG, Signal, build, cpuset_busy, numerator, signal_values
 from .run import prepare_out_file, write_atomic
 from .runin import RunIn, check_output, protected_paths, split_name
 from .summary import parse_time
@@ -105,9 +105,10 @@ def windows(co, victim, known, cfg, frm=None, to=None):
 class Meas:
     """자원 하나·창 하나의 칸별 값."""
 
-    def __init__(self, obs, sigs, flags, kinds, other, vbins, scale):
+    def __init__(self, obs, sigs, flags, kinds, other, vbins, scale, sig_defs=()):
         self.obs, self.sigs, self.flags, self.kinds, self.other, self.vbins, self.scale = \
             obs, sigs, flags, kinds, other, vbins, scale
+        self.sig_defs = list(sig_defs)
 
     @staticmethod
     def merge(ms):
@@ -122,7 +123,7 @@ class Meas:
         scale = sum(s * k for s, k in zip(sc, n)) / sum(n[:len(sc)]) if sc and len(sc) == len(ms) else None
         return Meas(sum((m.obs for m in ms), []), [sum((m.sigs[i] for m in ms), []) for i in range(len(ms[0].sigs))],
                     sum((m.flags for m in ms), []), kinds, sum((m.other for m in ms), []),
-                    sum((m.vbins or [None] * len(m.flags) for m in ms), []), scale)
+                    sum((m.vbins or [None] * len(m.flags) for m in ms), []), scale, ms[0].sig_defs)
 
 
 def _median(xs):
@@ -132,12 +133,14 @@ def _median(xs):
     return stt.median(v)
 
 
-def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
-    """한 자원·한 창 → Meas. v_item = 피해 혼자 단계 자원 항목, k_items = 아는 동시 작업들의 항목."""
+def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg, extra=()):
+    """한 자원·한 창 → Meas. v_item = 피해 혼자 단계 자원 항목, k_items = 아는 동시 작업들의 항목.
+    extra = [(Signal, 칸별 값)]: 피해에 따라 정해지는 신호(CPU 집합 사용률)."""
     a, b = w["window"]
     nb = max(0, (b - a) // 1000)
     obs = [c.value for c in numerator(idx, res, a, b)] if res.cols else [None] * nb
-    sigs = [signal_values(idx, s, a, b) for s in res.signals]
+    sig_defs = list(res.signals) + [d for d, _ in extra]
+    sigs = [signal_values(idx, s, a, b) for s in res.signals] + [v for _, v in extra]
     v_p50 = (v_item or {}).get("p50")
     bg = (v_item or {}).get("background") if res.background else 0.0
     bg_ok = (v_item or {}).get("background_known", True) and bg is not None
@@ -157,7 +160,7 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
                 oth = x - (bg or 0.0) - v_p50 * (v_scale if v_scale is not None else 1.0)
                 conds.append(("util", x / spec >= cfg["busy"] and oth > excess_threshold(v_item, cfg)))
         other.append(oth)
-        for s, vals in zip(res.signals, sigs):
+        for s, vals in zip(sig_defs, sigs):
             val = vals[i] if i < len(vals) else None
             base = ((v_item or {}).get("signal_base") or {}).get(s.name)
             if val is None:
@@ -184,7 +187,7 @@ def measure(idx, res, w, v_item, k_items, v_scale, vbins, cfg):
             flags.append(False)
         else:
             flags.append(None)
-    return Meas(obs, sigs, flags, kinds, other, vbins, v_scale)
+    return Meas(obs, sigs, flags, kinds, other, vbins, v_scale, sig_defs)
 
 
 # ------------------------------------------------------------------ 결정
@@ -267,8 +270,14 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
             reason = (reason + ", " if reason else "") + "미설명 잔차" + ("" if r_sc is not None else "(진행 보정 안 함)")
         if r_raw is not None and r_sc is not None and (r_raw > r_thr) != (r_sc > r_thr):
             row["notes"].append("진행 보정 전후의 공유 판단이 다르다")
+        if res.kind == "cpu" and not reason:              # 모르는 동시 작업: 피해 CPU 집합이 혼자 때보다 바쁘면
+            k = next((i for i, d in enumerate(m.sig_defs) if d.name == SET_SIG), None)
+            base = ((v_item or {}).get("signal_base") or {}).get(SET_SIG)
+            med = _median(m.sigs[k]) if k is not None else None
+            if med is not None and base is not None and med - base >= cfg["cpuset_share_pct"]:
+                reason = f"CPU 집합 잔차(혼자 {base:.0f}% → 같이 {med:.0f}%)"
         row["share_reason"], row["shared"] = reason, bool(reason)
-        for s, vals in zip(res.signals, m.sigs):
+        for s, vals in zip(m.sig_defs, m.sigs):
             xs = [x for x in vals if x is not None]
             row["signals"].append({"name": s.name, "rule": s.rule, "threshold": s.threshold,
                                    "base": ((v_item or {}).get("signal_base") or {}).get(s.name),
@@ -358,6 +367,19 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                     hints.append({"resource": r["resource"], "name": r["name"], "kind": "압박 단서(공유 근거 미확인)"})
         hi = sorted([r for r in el if (r["util"] or 0) >= cfg["hint_util"]], key=lambda r: -(r["util"] or 0))
         hints += [{"resource": r["resource"], "name": r["name"], "kind": "붐빔 없음, 공유 자원 중 사용률 최고"} for r in hi[:1]]
+    for res, r in by.values():                                # 증상: 피해 GPU 활동이 크게 줄었는데 GPU 쪽 공유 근거가 없다
+        if res.kind != "gpu_compute" or not r["uses"] or r["resource"] in first:
+            continue
+        alone = (v_items.get(res.id) or {}).get("p50")
+        now = _median(meas[res.id].obs)
+        if alone is None or now is None or alone < cfg["gpu_drop_min"] or now >= cfg["gpu_drop_ratio"] * alone:
+            continue
+        gpu = res.id.split(":", 1)[1]
+        if any(x["eligible"] and gpu in x["resource"] and x["resource"] in first for x in rows):
+            continue
+        hints.append({"resource": res.id, "name": r["name"], "symptom": True,
+                      "kind": f"증상: 피해 GPU 활동 감소(SM 활동 혼자 {alone:.2f} → 같이 {now:.2f}). GPU 쪽 공유 근거가 없어 "
+                              "호스트 쪽(CPU·메모리·클럭) 대기일 수 있다"})
     low_read = [rid for rid in first if (by[rid][1]["readable"] or 0) < 0.5]
     shape = "없음" if not first else ("단독" if len(first) == 1 and not low_read else "공동 우선")
     return rows, {"resources": first, "shape": shape}, hints
@@ -427,8 +449,15 @@ def rank(pred, co_path, victim, cfg=None, frm=None, to=None):
         aunit = ((vph or {}).get("progress") or {}).get("unit")
         scale = rate / arate if rate is not None and arate and unit == aunit else None
         slowdown = (rate / arate - 1) if scale is not None else None
+        extra = {}
+        vset = set().union(*[parse_cpulist(x["cpus"]) for x in (v_cpu or {}).get("sets") or []]) if v_cpu else set()
+        for res in resources:
+            if res.kind == "cpu" and vset:
+                series = cpuset_busy(idx, co, vset, a, b)
+                if series is not None:
+                    extra[res.id] = [(Signal(SET_SIG, (), "rel", cfg["cpuset_rel"], cfg["cpuset_busy_pct"]), series)]
         meas = {res.id: measure(idx, res, w, v_items.get(res.id), [x for x in k_items_of[res.id] if x], scale,
-                                vbins, cfg) for res in resources}
+                                vbins, cfg, extra.get(res.id, ())) for res in resources}
         rows, first, hints = decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, w["mode"])
         item = dict(w, notes=wnotes, progress={"name": pname, "rate_per_s": rate, "unit": unit},
                     reference_slowdown=slowdown, first=first, hints=hints, rows=rows,
@@ -619,7 +648,11 @@ def table(doc):
         else:
             lines.append("  먼저 볼 묶음 없음")
             for h in w["hints"]:
-                lines.append(f"    참고: {h['kind']} — {_fmt_row(rows[h['resource']])}")
+                if not h.get("symptom"):
+                    lines.append(f"    참고: {h['kind']} — {_fmt_row(rows[h['resource']])}")
+        for h in w["hints"]:
+            if h.get("symptom"):
+                lines.append(f"  {h['kind']}")
         rest = [r for r in w["rows"] if r["resource"] not in w["first"]["resources"]][:4]
         for r in rest:
             lines.append(f"  [{r['tier']}] {_fmt_row(r)}")

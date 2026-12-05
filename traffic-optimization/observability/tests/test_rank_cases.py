@@ -95,3 +95,35 @@ def test_old_marks_header_and_unit_mismatch(tmp_path):
     row = _rows(w)[GOUT]
     assert row["scale"] is None and row["residual_scaled"] is None
     assert row["share_reason"] == "미설명 잔차(진행 보정 안 함)" and w["reference_slowdown"] is None
+
+
+def _busy(cpus, v):
+    return {f"cpu{c}": v for c in cpus}
+
+
+def test_busy_cpu_set_of_the_victim_is_evidence_even_when_psi_stays_low(tmp_path):
+    # X-04 의 놓친 꼴: 동시 작업이 피해의 CPU 집합(32-39)을 바쁘게 하는데 노드 PSI 는 1% 아래
+    v = alone(str(tmp_path / "V"), "V", {"g0_out": 0.2, "psi": 0.06, **_busy(range(32, 40), 0.15)}, rate=10.0)
+    blocks = [("X", 10, 60)]
+    busy = {f"cpu{c}": during(blocks, 0.15, {"X": 0.9}) for c in range(32, 40)}
+    co = corun(str(tmp_path / "co"), "V", blocks, {"g0_out": 0.2, "psi": during(blocks, 0.06, {"X": 0.9}), **busy},
+               n=70, vrate=lambda i: during(blocks, 10.0, {"X": 6.0})(i, None))
+    w = rank(predict([v]), co, "V", frm=tick(10), to=tick(60))["windows"][0]     # 동시 작업을 모른다(U)
+    cpu = {r["kind"]: r for r in w["rows"]}["cpu"]
+    assert cpu["share_reason"].startswith("CPU 집합 잔차") and cpu["met_s"].get("signal")
+    assert w["first"]["resources"] == [cpu["resource"]]
+    sig = {s["name"]: s for s in cpu["signals"]}["CPU 집합 사용률 %"]
+    assert sig["base"] == pytest.approx(15.0) and sig["mean"] == pytest.approx(90.0)
+
+
+def test_victim_gpu_activity_drop_without_gpu_sharing_is_a_symptom(tmp_path):
+    v = alone(str(tmp_path / "V"), "V", {"procs0": 1.0, "sm0": 0.43, "g0_out": 0.2}, rate=10.0)
+    blocks = [("X", 10, 60)]
+    co = corun(str(tmp_path / "co"), "V", blocks, {"procs0": 1.0, "sm0": during(blocks, 0.43, {"X": 0.24}),
+                                                   "g0_out": 0.2}, n=70,
+               vrate=lambda i: during(blocks, 10.0, {"X": 6.0})(i, None))
+    w = rank(predict([v]), co, "V", frm=tick(10), to=tick(60))["windows"][0]
+    sym = [h for h in w["hints"] if h.get("symptom")]
+    assert sym and "0.43 → 같이 0.24" in sym[0]["kind"]
+    from observability.rank import table
+    assert "증상: 피해 GPU 활동 감소" in table({"victim": "V", "notes": [], "windows": [w], "merged": []})

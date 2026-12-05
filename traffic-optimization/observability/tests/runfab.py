@@ -45,8 +45,10 @@ def topology(node="n1", gpus=(), nics=(), nvmes=(), sockets=2):
     for bdf, cap in nvmes:
         devices.append({"id": bdf, "kind": "nvme", "numa": "numa:0", "link": f"link:{bdf[:-2]}"})
         links.append({"id": f"link:{bdf[:-2]}", "functions": [bdf], "cap_GBps": cap, "gen": 3, "width": 4})
+    numa = [{"id": "numa:0", "node": 0, "cpus": "0-31,64-95", "socket": "socket:0"},
+            {"id": "numa:1", "node": 1, "cpus": "32-63,96-127", "socket": "socket:1"}][:sockets]
     return {"schema": "gpubase-fabric.topology/v1alpha1", "node": node,
-            "sockets": [{"id": f"socket:{i}"} for i in range(sockets)], "devices": devices, "links": links,
+            "sockets": [{"id": f"socket:{i}"} for i in range(sockets)], "numa": numa, "devices": devices, "links": links,
             "netdevs": netdevs, "rdma_ports": ports, "pairs": []}
 
 

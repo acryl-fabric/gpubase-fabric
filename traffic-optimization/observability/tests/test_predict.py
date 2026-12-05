@@ -150,3 +150,14 @@ def test_several_idle_runs_of_a_node_use_the_median_noise(tmp_path):
     assert len(p["idle"]) == 3 and p["idle"][1]["noise"]["n1/dram:socket:1"]["noise"] == pytest.approx(4.0, abs=0.3)
     one_loud = predict([v], idle_paths=idles[1:2])["jobs"]["V"][0]["resources"]["n1/dram:socket:1"]
     assert not uses(one_loud, DEFAULTS)                             # 시끄러운 한 번만 쓰면 1.3 GB/s 사용이 잡음 안
+
+
+def test_jobs_whose_memory_does_not_fit_one_numa_node_are_flagged(tmp_path):
+    # X-04 의 OOM 꼴: 두 작업이 같은 노드(CPU 32-39, 40-47 = numa:1)에 상주 82 GiB 씩, 노드 125 GiB
+    a = alone(str(tmp_path / "A"), "A", {"g0_out": 1.0}, rss=82.0)
+    b = alone(str(tmp_path / "B"), "B", {"g1_out": 1.0}, cpus="40-47", rss=82.0)
+    c = alone(str(tmp_path / "C"), "C", {"g1_out": 1.0}, cpus="40-47", rss=20.0)
+    cap = {x["node"]: x for x in predict([a, b])["capacity"]}["numa:1"]
+    assert cap["grade"] == "capacity" and cap["rss_sum_gib"] == pytest.approx(164) and cap["node_gib"] == 125.0
+    ok = {x["node"]: x for x in predict([a, c])["capacity"]}["numa:1"]
+    assert ok["grade"] == "ok" and ok["ratio"] == pytest.approx(102 / 125)

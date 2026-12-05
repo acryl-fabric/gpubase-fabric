@@ -123,9 +123,11 @@
 | `resources` | 자원 행 id → `name`, `kind`(`gpu_link`, `nic_line`, `nic_pcie`, `dram`, `nvme`, `cpu`, `gpu_compute`), `location`(`net`·`pcie`·`node`), `direction`, `additive`(수요를 더하나), `pressure`(신호가 압박 단서일 뿐), `spec_GBps`·`spec_source`·`spec_kind`(물리 상한), `rated_GBps`(조건 붙은 정격), `scope`, `neighbors`(같은 경로), `borrow`(사용·공유를 빌려 오는 행), `notes`, `background`, `signals` |
 | `jobs` | 작업 이름 → 단계 목록. 단계마다 `phase`, `instance`(같은 이름의 몇 번째), `start_ms`·`end_ms`(행 시각), `window`(앞뒤를 뺀 분석 창), `open`, `truncated`, `duration_s`, `progress`(`name`, `rate_per_s`, `unit`, `points`, `notes`), `resources`, `cpu` |
 | `jobs[].resources[id]` | 1초 칸 값(배경 뺌)의 `p50`·`p95`·`max`·`mean`, `n_bins`·`bins`, `spread`(긴 창을 펼친 칸 포함), `background`·`background_known`, `signal_base`(위치 신호의 칸 중앙값), `columns`(분자 열). **"쓴다"의 기준**: `idle_median`·`noise_GBps`(유휴 칸의 중앙값과 p99 − 중앙값, 해상도 `noise_min_GBps` 아래로 안 내림), `noise_source`(`idle_run` = `--idle` 실행, `pre_window` = 작업 전 기준 구간에서 시작 직전 1초를 뺀 것, `none`), `use_threshold_GBps`(유휴 중앙값(배경을 뺀 자원은 0) + `noise_mult` × 잡음). `p95`가 이 문턱을 넘으면 쓴다. `active` = 문턱을 넘은 칸 비율 |
-| `jobs[].cpu` | 실제로 일한 CPU 집합(`sets`: `cpus`, `cores`), `cores_p50`, `set_size`, `notes`(배치 바뀜, 넓은 마스크, cgroup 제한 등) |
+| `jobs[].cpu` | 실제로 일한 CPU 집합(`sets`: `cpus`, `cores`), `cores_p50`, `set_size`, `notes`(배치 바뀜, 넓은 마스크, cgroup 제한 등). CPU 행의 `signal_base`에 `CPU 집합 사용률 %`(그 집합의 CPU 하나하나 사용률 평균, kernel `cpu_each`) |
+| `jobs[].memory` | 작업 프로세스 나무의 상주 메모리 최댓값 `rss_gib_max`(익명 + 공유)·`rss_anon_gib_max`·`rss_shmem_gib_max`(`task.placement`에서) |
 | `contention` | 둘 이상의 작업이 쓰는(위 기준) 더할 수 있는 자원마다 `jobs`(작업별 가장 큰 단계의 `p50`·`p95`), `background`, `sum_p50`·`sum_p95`(**단독 분위수의 합**, 동시 최악치), `ratio_p50`·`ratio_p95`(기준 대비), `basis`(`rated` 또는 `physical_upper_bound`), `grade`(`candidate`·`below_threshold`·`spec_unknown`) |
 | `not_additive` | 더할 수 없는 공유(CPU 집합 겹침 = 배치상 공유 가능성) |
+| `capacity` | NUMA 노드마다 그 노드 CPU에서 일한 작업들의 상주 메모리 최댓값 합(`rss_sum_gib`, 작업별 `jobs`)과 노드 메모리(`node_gib`, kernel `numamem`의 MemTotal), `ratio`, `grade`(`capacity` = 합 > `mem_capacity_share` × 노드: 그 노드에 묶이면 메모리 부족으로 종료될 수 있음, 묶지 않으면 다른 노드로 넘침 / `ok`) |
 | `unobserved` | 열이 없어 행을 만들지 못한 자원과 이유 |
 
 ## `rank`의 출력 (`rank.json`)
@@ -153,7 +155,7 @@
 | `open`, `truncated`, `notes` | 열린 구간, 보관 범위 밖으로 잘림, 창 짧음 등 |
 | `progress`, `reference_slowdown` | 피해 진행 속도와 혼자 같은 단계 대비 변화(참고값, 문턱 없음) |
 | `first` | 먼저 볼 묶음: `resources`(자원 id), `shape`(`단독`·`공동 우선`·`없음`) |
-| `hints` | 묶음이 비었을 때 참고 줄: 압박 단서(공유 근거 미확인), 붐빔 없는 최고 사용률 공유 자원 |
+| `hints` | 묶음이 비었을 때 참고 줄: 압박 단서(공유 근거 미확인), 붐빔 없는 최고 사용률 공유 자원. 그리고 묶음과 상관없이 `symptom: true`인 증상 줄: 피해 GPU의 SM 활동이 혼자 때의 `gpu_drop_ratio` 아래로 줄었는데 GPU 쪽 공유 근거가 없음(호스트 쪽 대기일 수 있음) |
 | `rows` | 자원 행(아래), 묶음 순서대로 |
 | `by_location` | 적격 행의 위치 묶음(네트워크 쪽 / PCIe 쪽 / 노드 내부)별 최고 노출도 |
 | `unexplained` | 마지막 줄 "관측 자원으로 설명 안 됨"과 주석 |

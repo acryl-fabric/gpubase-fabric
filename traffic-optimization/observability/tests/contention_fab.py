@@ -41,7 +41,11 @@ KEYS = {
     "rx_pause5": ("pause", "ethtool", ND, "rx_prio5_pause_time", "pct", "rate", ""),
     "psi": ("kernel", "kernel", "node", "psi_cpu_some", "pct", "ratio", ""),
     "cores": ("task", "task", "task", "cpu_cores", "cores", "rate", ""),
+    "sm0": ("gpu", "gpu", G0, "sm_active", "ratio", "ratio", ""),
+    "sm1": ("gpu", "gpu", G1, "sm_active", "ratio", "ratio", ""),
 }
+EACH = range(32, 56)        # CPU 하나하나의 busy 열(cpu<N> 키, 기본 0): 작업 CPU 집합 32-39·40-47·48-55
+NODE_GIB = 125.0
 DEFAULT = {"procs0": 0.0, "procs1": 0.0, "nvme_iops": 1000.0, "nvme_qd": 0.3, "nvme_wiops": 1000.0, "nvme_wqd": 0.3}
 
 
@@ -57,6 +61,14 @@ def fields(series, task=False):
         elif not callable(fn):
             fn = (lambda v: lambda i, t: v)(fn)
         out.append(F(ch, grp, tgt, metric, unit, kind, fn, scope=scope))
+    for c in EACH:
+        fn = series.get(f"cpu{c}", 0.0)
+        out.append(F("kernel", "cpu_each", f"cpu:{c}", "cpu_busy_each", "cores", "rate",
+                     fn if callable(fn) else (lambda v: lambda i, t: v)(fn), dims={"socket": "socket:1", "limit": 1}))
+    for node in (0, 1):
+        fn = series.get(f"memfree{node}", 100.0)
+        out.append(F("kernel", "numamem", f"numa:{node}", "mem_free", "GiB", "gauge",
+                     fn if callable(fn) else (lambda v: lambda i, t: v)(fn), dims={"limit": NODE_GIB}))
     return out
 
 
@@ -64,7 +76,7 @@ def tick(i):
     return T0 + (i + 1) * 1000
 
 
-def alone(d, job, series, n=50, pre=10, phase="run", rate=None, cpus="32-39", cores=1.5, node="n1"):
+def alone(d, job, series, n=50, pre=10, phase="run", rate=None, cpus="32-39", cores=1.5, node="n1", rss=None):
     """혼자 프로파일: pre 줄 뒤에 작업 구간, rate(초당 진행)가 있으면 진행량. 수로 준 값은 작업 구간에만 두고
     작업 전 기준 구간은 유휴(기본값)로 둔다. 함수로 준 값은 그대로."""
     marks = [(tick(pre), "start", f"{job}/{phase}"), (tick(n - 1), "end", f"{job}/{phase}")]
@@ -72,7 +84,8 @@ def alone(d, job, series, n=50, pre=10, phase="run", rate=None, cpus="32-39", co
         marks += [(tick(i), "progress", f"{job}/{phase}", rate * (i - pre), "steps") for i in range(pre, n)]
     task = {"start_ms": tick(pre), "end_ms": tick(n - 1),
             "placement": {"samples": 10, "cpus": cpus, "cpus_active": cpus, "changed": False,
-                          "affinity_sets": [{"cpus": cpus, "cpu_s": 100.0, "cores": cores}], "cgroup": {}}}
+                          "affinity_sets": [{"cpus": cpus, "cpu_s": 100.0, "cores": cores}], "cgroup": {},
+                          "rss_gib_max": rss}}
     s = {}
     for k, v in series.items():                  # 수로 준 값은 작업 구간에만(작업 전 기준 구간은 유휴)
         s[k] = v if callable(v) else (lambda v, d: lambda i, t: v if i >= pre else d)(v, DEFAULT.get(k, 0.0))

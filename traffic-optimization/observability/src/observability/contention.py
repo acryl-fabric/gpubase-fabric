@@ -36,7 +36,7 @@ import time
 
 from . import VERSION
 from .regrid import Index, stats
-from .resources import LOCATIONS, build, load_spec, numerator, signal_values
+from .resources import LOCATIONS, SET_SIG, build, cpuset_busy, load_spec, numerator, signal_values
 from .run import prepare_out_file, write_atomic
 from .runin import RunIn, check_output, protected_paths
 from .topology_enrich import parse_cpulist
@@ -46,7 +46,8 @@ DEFAULTS = {
     "trim_start_ms": 3000, "trim_end_ms": 1000, "baseline_max_ms": 10_000,
     "noise_mult": 2.0, "noise_min_GBps": 0.001, "cpu_noise_cores": 0.01, "idle_trim_ms": 5000, "candidate": 0.8,
     "busy": 0.7, "squeeze": 0.85, "squeeze_min": 0.5, "co_margin": 0.25, "top_min": 0.10, "min_bins": 10,
-    "under_cap": 0.9, "downstream_util": 0.5, "signal_top": 0.5, "assoc_min_bins": 5, "hint_util": 0.5, "flag_exposure": 0.5,
+    "under_cap": 0.9, "downstream_util": 0.5, "cpuset_rel": 3.0, "cpuset_busy_pct": 20.0, "cpuset_share_pct": 10.0,
+    "gpu_drop_min": 0.2, "gpu_drop_ratio": 0.7, "mem_capacity_share": 0.9, "signal_top": 0.5, "assoc_min_bins": 5, "hint_util": 0.5, "flag_exposure": 0.5,
     "corun_trim_start_ms": 5000, "corun_trim_end_ms": 1000, "min_recovery_den": 0.02,
     "nic_stall_pct": 10.0, "pause_time_pct": 1.0, "nvme_latency_rel": 1.5, "psi_cpu_pct": 5.0, "psi_cpu_rel": 3.0,
 }
@@ -215,13 +216,23 @@ def job_usage(run, resources, cfg, fallback_name, idle=None):
                             bins=len(raw), active=(sum(1 for x in vals if x > thr) / len(vals)) if vals else None,
                             spread=any(c.spread for c in cells), idle_median=med, noise_GBps=nz, noise_source=src,
                             use_threshold_GBps=thr)
+            if r.cols and not r.additive:                    # 더할 수 없는 행(GPU 연산 나눔의 SM 활동)은 값만
+                vals = [c.value for c in numerator(idx, r, a, b) or [] if c.value is not None]
+                st = stats(vals)
+                item.update(p50=st["p50"], p95=st["p95"], n_bins=st["n"])
             for sg in r.signals:
                 xs = sorted(x for x in signal_values(idx, sg, a, b) if x is not None)
                 item["signal_base"][sg.name] = xs[len(xs) // 2] if xs else None
+            if r.kind == "cpu" and sets:                      # 작업이 일한 CPU 집합의 사용률(혼자 기준)
+                mine = set().union(*[parse_cpulist(x["cpus"]) for x in sets])
+                xs = sorted(x for x in (cpuset_busy(idx, run, mine, a, b) or []) if x is not None)
+                item["signal_base"][SET_SIG] = xs[len(xs) // 2] if xs else None
             ph["resources"][r.id] = item
         if sets:
             cores = [c.value for c in (_task_cores(run, idx, a, b) or []) if c.value is not None]
             cs = sorted(cores)
+            ph["memory"] = {k: ((run.run.get("task") or {}).get("placement") or {}).get(k)
+                            for k in ("rss_gib_max", "rss_anon_gib_max", "rss_shmem_gib_max")}
             ph["cpu"] = {"sets": sets, "cores_p50": cs[len(cs) // 2] if cs else None,
                          "set_size": len(set().union(*[parse_cpulist(x["cpus"]) for x in sets])), "notes": cpu_notes}
         out.setdefault(job, []).append(ph)
@@ -293,9 +304,49 @@ def contention_list(jobs, res_meta, cfg):
     return out, nonadd
 
 
+def node_memory(run):
+    """실행의 NUMA 노드 → (CPU 집합, 메모리 GiB(numamem 의 limit = MemTotal))."""
+    out = {}
+    lim = {c["target"]: (c.get("dims") or {}).get("limit") for c in run.columns if c.get("metric") == "mem_free"}
+    for n in (run.topo or {}).get("numa") or []:
+        out[n["id"]] = (parse_cpulist(n.get("cpus") or ""), lim.get(n["id"]))
+    return out
+
+
+def capacity_list(jobs, nodes, cfg):
+    """작업마다 일한 CPU 의 NUMA 노드(과반)에 상주 메모리 최댓값을 놓고, 노드마다 합 / 노드 메모리.
+    같은 노드에 묶이면(numactl --membind) 합이 노드 메모리를 넘을 때 한쪽이 메모리 부족으로 죽을 수 있다.
+    메모리가 실제로 어느 노드에 놓이는지는 모른다(CPU 의 노드로 본다)."""
+    per = {}
+    for job, phases in jobs.items():
+        best = None
+        for ph in phases:
+            rss = (ph.get("memory") or {}).get("rss_gib_max")
+            mine = set().union(*[parse_cpulist(x["cpus"]) for x in (ph.get("cpu") or {}).get("sets") or []]) \
+                if ph.get("cpu") else set()
+            if rss is None or not mine:
+                continue
+            node = max(nodes, key=lambda n: len(mine & nodes[n][0]), default=None)
+            if node is not None and mine & nodes[node][0]:
+                best = (node, max(rss, best[1] if best else 0))
+        if best:
+            per.setdefault(best[0], {})[job] = best[1]
+    out = []
+    for node, js in per.items():
+        total = nodes[node][1]
+        s = sum(js.values())
+        out.append({"node": node, "jobs": js, "rss_sum_gib": s, "node_gib": total,
+                    "ratio": s / total if total else None,
+                    "grade": "capacity" if total and s > cfg["mem_capacity_share"] * total else "ok",
+                    "note": "작업마다 상주 메모리 최댓값(익명 + 고정)의 합. CPU 의 NUMA 노드에 놓인다고 본다. 넘으면 그 노드에 "
+                            "묶인 작업은 메모리 부족으로 종료될 수 있고, 묶지 않으면 다른 노드로 넘친다"})
+    return out
+
+
 def predict(paths, names=None, spec_path=None, cfg=None, idle_paths=()):
     cfg = cfg or dict(DEFAULTS)
     jobs, runs, res_meta, unobserved, spec_notes = {}, [], {}, [], []
+    nodes = {}
     names = list(names or [])
     idles, idle_runs = {}, []
     for ip in idle_paths or ():
@@ -313,6 +364,9 @@ def predict(paths, names=None, spec_path=None, cfg=None, idle_paths=()):
         if note:
             spec_notes.append(note)
         resources, unobs = build(run, spec, cfg)
+        for nid, v in node_memory(run).items():
+            if v[1] is not None or nid not in nodes:
+                nodes[nid] = v
         unobserved += [{"node": run.node, "resource": a, "reason": b} for a, b in unobs]
         fallback = names[k] if k < len(names) else os.path.basename(os.path.normpath(p))
         got = job_usage(run, resources, cfg, fallback, idles.get(run.node))
@@ -338,9 +392,10 @@ def predict(paths, names=None, spec_path=None, cfg=None, idle_paths=()):
                      "interval_ms": run.interval_ms, "skew_known": run.skew_known, "live": run.live,
                      "bad_marks": run.bad_marks, "jobs": list(got)})
     cont, nonadd = contention_list(jobs, res_meta, cfg)
+    cap = capacity_list(jobs, nodes, cfg)
     return {"schema": SCHEMA, "tool_version": VERSION, "created_ms": int(time.time() * 1000), "config": cfg,
             "spec": {"file": os.path.abspath(spec_path) if spec_path else None, "notes": spec_notes},
-            "runs": runs, "idle": idle_runs, "resources": res_meta, "jobs": jobs, "contention": cont, "not_additive": nonadd,
+            "runs": runs, "idle": idle_runs, "resources": res_meta, "jobs": jobs, "contention": cont, "not_additive": nonadd, "capacity": cap,
             "unobserved": unobserved}
 
 
@@ -365,6 +420,10 @@ def table(pred):
         lines.append("경합 자원 목록: 둘 이상의 작업이 함께 쓰는 자원 없음")
     for c in pred["not_additive"]:
         lines.append(f"  [not_additive] {c['name']}: {', '.join(c['jobs'])} ({c['note']})")
+    for c in pred.get("capacity") or []:
+        if c["node_gib"]:
+            lines.append(f"  [{c['grade']}] {c['node']} 메모리: 상주 합 {c['rss_sum_gib']:.0f} / {c['node_gib']:.0f} GiB "
+                         f"({', '.join(f'{j} {v:.0f}' for j, v in c['jobs'].items())})")
     return "\n".join(lines) + "\n"
 
 

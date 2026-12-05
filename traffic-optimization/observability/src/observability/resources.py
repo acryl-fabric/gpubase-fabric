@@ -224,3 +224,22 @@ def signal_values(idx, sig, a, b, step=1000):
         v = [x for x in xs if x is not None]
         out.append(max(v) if v else None)
     return out
+
+
+SET_SIG = "CPU 집합 사용률 %"
+
+
+def cpuset_busy(idx, run, cpus, a, b, step=1000):
+    """CPU 집합의 칸별 평균 사용률(%) — kernel 채널 cpu_each(CPU 하나하나의 busy 코어 0~1)에서. 집합의 CPU 가운데
+    90% 이상에 값이 있는 칸만. 열이 없으면 None."""
+    from .regrid import regrid
+    cols = [c for c in run.find("cpu_busy_each") if c.get("target", "").startswith("cpu:")
+            and int(c["target"][4:]) in cpus]
+    if not cols:
+        return None
+    parts = [[x.value for x in regrid(idx, c, a, b, step)] for c in cols]
+    out = []
+    for xs in zip(*parts):
+        v = [x for x in xs if x is not None]
+        out.append(100 * sum(v) / len(v) if len(v) >= 0.9 * len(cols) else None)
+    return out

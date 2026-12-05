@@ -18,6 +18,9 @@
 - cpus_active: CPU 시간의 5% 이상을 쓴 집합들의 합집합(실제로 일한 CPU). changed: 표본 사이에 합집합이나
   집합 목록이 바뀌었다.
 - cgroup: 작업의 cgroup 에서 유효 cpuset 과 CPU 상한(v2 `cpu.max`, v1 `cfs_quota_us cfs_period_us`).
+- 상주 메모리: 표본마다 프로세스 나무의 `/proc/<pid>/status` RssAnon(익명)·RssShmem(공유: CUDA 고정 메모리가 여기
+  잡힌다, 12/5 *2 커널 OOM 기록에서 shmem-rss 40 GB)을 합해 최댓값을 둔다(rss_gib_max 등). 5초 표본이라 짧은
+  순간 최대는 놓칠 수 있다. 어느 NUMA 노드에 놓였는지는 모른다(numa_maps 를 읽지 않음).
 - 메모리 정책(numactl --membind, set_mempolicy)은 `/proc/<pid>/numa_maps` 에만 보이는데, 큰 프로세스에서는 읽기가
   비싸고 주소 공간 잠금을 잡아 작업을 방해할 수 있어 읽지 않는다. Mems_allowed_list 는 cpuset 이 허락한 노드다.
 """
@@ -82,17 +85,29 @@ def cpu_ticks(stat):
         return None
 
 
+def _kb(text, key):
+    v = _field(text, key)
+    try:
+        return int(v.split()[0]) if v else None
+    except (ValueError, IndexError):
+        return None
+
+
 def sample(env, pid):
-    """→ {"processes": n, "threads": [(cpus 문자열, mems 문자열, (pid, tid), CPU 틱 또는 None)]}.
-    작업이 끝났으면 빈 목록."""
+    """→ {"processes": n, "threads": [(cpus 문자열, mems 문자열, (pid, tid), CPU 틱 또는 None)],
+    "rss_anon_kb": 합, "rss_shmem_kb": 합}. 작업이 끝났으면 빈 목록."""
     procs, threads = tree(env, pid), []
+    anon = shmem = 0
     for p in procs:
+        st = env.read(f"/proc/{p}/status")
+        anon += _kb(st, "RssAnon") or 0
+        shmem += _kb(st, "RssShmem") or 0
         for t in env.listdir(f"/proc/{p}/task") or []:
             st = env.read(f"/proc/{p}/task/{t}/status")
             cpus, mems = _field(st, "Cpus_allowed_list"), _field(st, "Mems_allowed_list")
             if cpus is not None:
                 threads.append((cpus, mems or "", (p, t), cpu_ticks(env.read(f"/proc/{p}/task/{t}/stat"))))
-    return {"processes": len(procs), "threads": threads}
+    return {"processes": len(procs), "threads": threads, "rss_anon_kb": anon, "rss_shmem_kb": shmem}
 
 
 def cgroup(env, pid):
@@ -141,6 +156,7 @@ class PlacementSampler:
         self.changed = False
         self.cgroup = None
         self.errors = 0
+        self.rss_max = self.anon_max = self.shmem_max = 0      # kB
 
     def start(self):
         self._thread = threading.Thread(target=self._loop, name="placement", daemon=True)
@@ -187,6 +203,9 @@ class PlacementSampler:
             self.threads_max = max(self.threads_max, len(s["threads"]))
             if cg is not None:
                 self.cgroup = cg
+            a, sh = s.get("rss_anon_kb", 0), s.get("rss_shmem_kb", 0)
+            self.rss_max = max(self.rss_max, a + sh)
+            self.anon_max, self.shmem_max = max(self.anon_max, a), max(self.shmem_max, sh)
 
     def stop(self):
         self._stop.set()
@@ -213,4 +232,6 @@ class PlacementSampler:
                                       for (c, m), n in sorted(self.sets.items(),
                                                               key=lambda kv: (-self.cpu_ticks.get(kv[0], 0), -kv[1]))],
                     "changed": self.changed, "cgroup": self.cgroup, "errors": self.errors,
+                    "rss_gib_max": round(self.rss_max / 2 ** 20, 3), "rss_anon_gib_max": round(self.anon_max / 2 ** 20, 3),
+                    "rss_shmem_gib_max": round(self.shmem_max / 2 ** 20, 3),
                     "memory_policy": "not_recorded"}

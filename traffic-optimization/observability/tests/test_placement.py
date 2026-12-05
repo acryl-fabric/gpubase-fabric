@@ -18,8 +18,13 @@ from observability.__main__ import main
 from test_collect import host        # noqa: F401  (fixture)
 
 
-def proc(root, pid, threads, children=()):
-    """가짜 /proc/<pid>: threads = {tid: (cpus, mems[, CPU 틱])}, 첫 스레드의 children 파일에 자식 pid."""
+def proc(root, pid, threads, children=(), anon_kb=None, shmem_kb=None):
+    """가짜 /proc/<pid>: threads = {tid: (cpus, mems[, CPU 틱])}, 첫 스레드의 children 파일에 자식 pid.
+    anon_kb·shmem_kb 를 주면 프로세스 status 에 RssAnon·RssShmem."""
+    if anon_kb is not None or shmem_kb is not None:
+        d = root / "proc" / str(pid)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "status").write_text(f"Name:\tx\nRssAnon:\t{anon_kb or 0} kB\nRssShmem:\t{shmem_kb or 0} kB\n")
     for i, (tid, (cpus, mems, *ticks)) in enumerate(threads.items()):
         d = root / "proc" / str(pid) / "task" / str(tid)
         d.mkdir(parents=True, exist_ok=True)
@@ -42,7 +47,8 @@ def test_every_thread_of_the_job_and_its_children_is_counted(tmp_path):
     s = pl.sample(HostEnv(root=tmp_path), 100)
     assert s["processes"] == 2 and sorted(x[:2] for x in s["threads"]) == [("0-127", "0-1"), ("32-39", "1"), ("40-41", "1")]
     assert pl.cpu_ticks("7 (a) b) R 1 1 1 0 -1 0 0 0 0 0 30 12 0 0") == 42
-    assert pl.sample(HostEnv(root=tmp_path), 999) == {"processes": 0, "threads": []}      # 끝난 작업
+    assert pl.sample(HostEnv(root=tmp_path), 999) == {"processes": 0, "threads": [], "rss_anon_kb": 0,
+                                                      "rss_shmem_kb": 0}      # 끝난 작업
 
 
 def test_cgroup_limits_come_from_v2_or_the_v1_controllers(tmp_path):
@@ -101,3 +107,16 @@ def test_a_wrapped_job_records_where_it_could_run(host, tmp_path, monkeypatch):
     p = json.load(open(out / "run.json"))["task"]["placement"]
     assert p["samples"] >= 1 and p["cpus"] == str(cpu) and p["processes_max"] == 1
     assert p["cpus_active"] in (str(cpu), None)          # 잠자는 작업은 CPU 시간이 거의 없다
+
+
+def test_resident_memory_of_the_tree_is_summed_and_the_peak_kept(tmp_path):
+    now = [0.0]
+    proc(tmp_path, 100, {100: ("0-63", "0-1", 0)}, children=(200,), anon_kb=4 * 2 ** 20, shmem_kb=0)
+    proc(tmp_path, 200, {200: ("0-63", "0-1", 0)}, anon_kb=10 * 2 ** 20, shmem_kb=30 * 2 ** 20)   # 고정 메모리 30 GiB
+    s = pl.PlacementSampler(HostEnv(root=tmp_path), 100, clock=lambda: now[0], hz=100)
+    s.take()
+    now[0] = 5.0
+    proc(tmp_path, 200, {200: ("0-63", "0-1", 0)}, anon_kb=2 * 2 ** 20, shmem_kb=1 * 2 ** 20)     # 줄어도 최댓값은 남는다
+    s.take()
+    d = s.as_dict()
+    assert (d["rss_gib_max"], d["rss_anon_gib_max"], d["rss_shmem_gib_max"]) == (44.0, 14.0, 30.0)

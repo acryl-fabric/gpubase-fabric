@@ -39,7 +39,7 @@
 | `events_dropped` | 상한(1만 줄)을 넘어 버린 사건 수(종류별) |
 | `marks` | 표시 파일 이름, 환경 변수(`PROF_MARK`), 깨진 줄 수, 구간 모드 저장 여부 |
 | `clock.wall_minus_series_ms` | 쓸 때의 벽시계 − 행 시각. 표시(벽시계)와 행을 맞출 때 쓴다 |
-| `task` | (`-- 명령`) 명령, pid, 상태, 시작·끝 시각, 종료 코드·신호, `placement`(작업이 쓸 수 있었던 CPU·메모리 노드, 친화성 집합별 CPU 시간, cgroup 제한) |
+| `task` | (`-- 명령`) 명령, pid, 상태, 시작·끝 시각, 종료 코드·신호, `placement`(작업이 쓸 수 있었던 CPU·메모리 노드, 친화성 집합별 CPU 시간, cgroup 제한, 프로세스 나무의 상주 메모리 최댓값 `rss_gib_max`(익명 + 공유, CUDA 고정 메모리는 공유에 잡힌다)·`rss_anon_gib_max`·`rss_shmem_gib_max`) |
 | `pre_s`, `post_s` | (`-- 명령`) 작업 전 기준 구간과 끝난 뒤 꼬리 구간 |
 
 ### 열 사전 (`run.json`의 `columns`)

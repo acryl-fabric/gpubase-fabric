@@ -21,6 +21,17 @@ cpu (매 틱)
     iowait 는 I/O 를 기다리며 쉰 시간이다(사용이 아니다). 열의 dims.limit 은 그 소켓의 CPU 수다.
   - 틱 기반 집계라 0.1 s 창에서는 거칠다(USER_HZ 100 이면 CPU 하나에 창마다 10틱). iowait 는 커널이 되돌리는
     일이 있어(proc(5)) 소켓 합이 줄면 앞 값을 유지한다. 처음 본 CPU 가 빠지면(오프라인) 그 소켓은 빈 값이다.
+cpu_each (매 틱)
+  - /proc/stat 의 CPU 하나하나의 busy(user + nice + system + irq + softirq) 코어 수(0~1). 대상 `cpu:<번호>`,
+    dims.socket 은 그 CPU 의 소켓. 작업의 CPU 집합이 얼마나 바빴는지를 나중에 그 집합만 골라 보려고 둔다(② 경합
+    분석). CPU 가 많으면 열도 많다(128 CPU 면 128 열).
+cpufreq (1 s)
+  - 소켓마다 /sys/devices/system/cpu/cpu<N>/cpufreq/scaling_cur_freq(kHz)의 평균 → MHz. 같은 소켓에서 여러 코어가
+    바쁘면 터보 여유가 줄어 한 스레드의 클럭이 낮아진다(소켓 단위 간섭의 단서). dims.limit 은 cpuinfo_max_freq 의
+    최댓값. 드라이버가 낸 추정값이라 순간값이다.
+numamem (1 s)
+  - /sys/devices/system/node/node<N>/meminfo 의 MemFree·MemUsed·FilePages(GiB). NUMA 노드마다 남은 메모리가
+    모자라면 그 노드에 묶인 작업이 메모리 부족으로 죽는다(numactl --membind). dims.limit 은 MemTotal.
 irq (상시 30 s, 프로파일 1 s)
   - 장치 MSI 인터럽트별 /sys/kernel/irq/<n>/per_cpu_count(CPU별 누적 횟수)를 처리 CPU 의 NUMA 로 합한 초당
     횟수. 누적값의 차분이라 읽기 사이의 인터럽트를 빠뜨리지 않는다. 처리한 CPU 의 위치이지 장치의 메모리
@@ -85,6 +96,16 @@ def parse_kv(text):
     return out
 
 
+def parse_meminfo(text):
+    """노드 meminfo("Node 0 MemFree:  123 kB") → {이름: kB}."""
+    out = {}
+    for line in (text or "").splitlines():
+        m = re.match(r"^Node\s+\d+\s+(\w+):\s+(\d+)", line)
+        if m:
+            out[m.group(1)] = int(m.group(2))
+    return out
+
+
 class KernelChannel(Channel):
     name = "kernel"
 
@@ -97,9 +118,13 @@ class KernelChannel(Channel):
         self.cpu_groups = {}    # 소켓(또는 NUMA) id → [CPU 번호]
         self._iowait = {}       # 소켓 → 마지막 iowait 합(줄지 않게)
         self.cpu_states = CPU_STATES
+        self.cpu_each = []      # CPU 번호(cpu_each 묶음)
+        self.freq_groups = {}   # 소켓 → [cpufreq 를 읽을 수 있는 CPU]
+        self.mem_nodes = []     # meminfo 를 읽을 수 있는 NUMA 노드 번호
 
     def groups(self, mode):
-        return {"kernel": 10, "cpu": 10, "irq": 30000 if mode == "always" else 1000,
+        return {"kernel": 10, "cpu": 10, "cpu_each": 10, "cpufreq": 1000, "numamem": 1000,
+                "irq": 30000 if mode == "always" else 1000,
                 "pcie_health": 30000 if mode == "always" else 5000}
 
     def probe(self, env, topo, mode):
@@ -153,6 +178,40 @@ class KernelChannel(Channel):
                                     dims={"cpus": len(cpus), "limit": len(cpus), "user_hz": hz}, verified="documented"))
         avail.append(Availability(self.name, "node", "ok" if self.cpu_groups else ("denied" if st == "denied" else "unsupported"),
                                   "" if self.cpu_groups else f"/proc/stat: {st} 또는 CPU 의 소켓을 모른다", metric="cpu"))
+        # CPU 하나하나의 busy
+        sock_of = {c: t for t, cpus in self.cpu_groups.items() for c in cpus}
+        for c in sorted(sock_of):
+            self.cpu_each.append(c)
+            fields.append(Field(self.name, "cpu_each", f"cpu:{c}", "cpu_busy_each", "cores", "rate", (f"cpu1:{c}",),
+                                scale=1 / hz, scope="node_all_processes", source="/proc/stat cpuN busy",
+                                dims={"socket": sock_of[c], "limit": 1}, verified="documented"))
+        # 소켓별 CPU 클럭
+        for target, cpus in sorted(self.cpu_groups.items(), key=lambda kv: (len(kv[0]), kv[0])):
+            ok = [c for c in cpus if env.read_int(f"/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_cur_freq") is not None]
+            if not ok:
+                continue
+            self.freq_groups[target] = ok
+            mx = max((env.read_int(f"/sys/devices/system/cpu/cpu{c}/cpufreq/cpuinfo_max_freq") or 0) for c in ok)
+            fields.append(Field(self.name, "cpufreq", target, "cpu_freq", "MHz", "gauge", (f"freq:{target}",),
+                                calc="state", source="cpufreq scaling_cur_freq 소켓 평균",
+                                dims={"cpus": len(ok), "limit": round(mx / 1000) if mx else None}, verified="documented"))
+        avail.append(Availability(self.name, "node", "ok" if self.freq_groups else "unsupported",
+                                  "" if self.freq_groups else "cpufreq scaling_cur_freq 가 없다(가상 머신·드라이버 없음)",
+                                  metric="cpu_freq"))
+        # NUMA 노드별 메모리
+        for n in topo["numa"]:
+            mi = parse_meminfo(env.read(f"{NODE_DIR}/node{n['node']}/meminfo"))
+            if "MemFree" not in mi:
+                continue
+            self.mem_nodes.append(n["node"])
+            total = mi.get("MemTotal")
+            for key, metric in (("MemFree", "mem_free"), ("MemUsed", "mem_used"), ("FilePages", "mem_file")):
+                if key in mi:
+                    fields.append(Field(self.name, "numamem", n["id"], metric, "GiB", "gauge", (f"mem:{n['node']}:{key}",),
+                                        calc="state", scale=1 / 2 ** 20, source=f"node{n['node']}/meminfo {key}",
+                                        dims={"limit": round(total / 2 ** 20, 1) if total else None}, verified="documented"))
+        avail.append(Availability(self.name, "node", "ok" if self.mem_nodes else "unsupported",
+                                  "" if self.mem_nodes else "NUMA 노드 meminfo 를 읽을 수 없다", metric="mem_free"))
         # 장치 IRQ: 모든 PCI 장치의 msi_irqs 로 소유를 찾는다
         owners = {}
         for name in env.listdir(PCI_DEVICES) or []:
@@ -226,6 +285,31 @@ class KernelChannel(Channel):
                         v = max(v, self._iowait.get(target, v))
                         self._iowait[target] = v
                     values[f"cpu:{target}:{metric}"] = v
+        elif group == "cpu_each":
+            per_cpu = parse_proc_stat(env.read("/proc/stat"))
+            for c in self.cpu_each:
+                row = per_cpu.get(c)
+                if row is None or len(row) < 7:
+                    fail[f"cpu:{c}"] = "error"
+                    continue
+                values[f"cpu1:{c}"] = sum(row[i] for i in (0, 1, 2, 5, 6))
+        elif group == "cpufreq":
+            for target, cpus in self.freq_groups.items():
+                xs = [env.read_int(f"/sys/devices/system/cpu/cpu{c}/cpufreq/scaling_cur_freq") for c in cpus]
+                xs = [x for x in xs if x is not None]
+                if xs:
+                    values[f"freq:{target}"] = sum(xs) / len(xs) / 1000
+                else:
+                    fail[target] = "error"
+        elif group == "numamem":
+            for n in self.mem_nodes:
+                mi = parse_meminfo(env.read(f"{NODE_DIR}/node{n}/meminfo"))
+                if not mi:
+                    fail[f"numa:{n}"] = "error"
+                    continue
+                for key in ("MemFree", "MemUsed", "FilePages"):
+                    if key in mi:
+                        values[f"mem:{n}:{key}"] = mi[key]
         elif group == "irq":
             for irq, dev in self.irqs:
                 text = env.read(f"/sys/kernel/irq/{irq}/per_cpu_count")

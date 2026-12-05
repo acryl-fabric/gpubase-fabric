@@ -55,7 +55,7 @@ RDMA 학습·추론이나 데이터 적재가 느려졌을 때 원인은 노드 
 | | NIC 물리 포트 바이트(mlx5, 모든 트래픽) | `ethtool -S`(ioctl) | 1초 / 1초 |
 | `rnic` | RDMA 포트 바이트·패킷, CNP·ECN, 수신 버퍼 부족, 재전송 계열 | `/sys/class/infiniband/<장치>/ports/<포트>/(hw_)counters` | 1초 / 0.1초 |
 | `pause` | pause·PFC 프레임(우선순위별, 드라이버별 이름 표), 흐름 제어로 멈춘 시간(%, mlx5: 받아서 멈춘 시간·보내서 멈추게 한 시간), mlx5 NIC의 PCIe 정체(최근 1초 %)·수신 버퍼 압박 | `ethtool -S`(ioctl) | 1초 / 1초 |
-| `kernel` | PSI(cpu·memory·io), NUMA 할당, 소켓별 CPU 사용(코어 수), NUMA별 장치 인터럽트, PCIe 링크 상태(현재 속도·폭, AER 오류) | `/proc`, `/sys` | 1초(인터럽트·링크 30초) / 0.1초(인터럽트 1초, 링크 5초) |
+| `kernel` | PSI(cpu·memory·io), NUMA 할당, 소켓별 CPU 사용(코어 수), CPU 하나하나의 사용, 소켓별 CPU 클럭, NUMA 노드별 남은·쓴 메모리, NUMA별 장치 인터럽트, PCIe 링크 상태(현재 속도·폭, AER 오류) | `/proc`, `/sys` | 1초(클럭·노드 메모리 1초, 인터럽트·링크 30초) / 0.1초(클럭·노드 메모리 1초, 인터럽트 1초, 링크 5초) |
 | `memory` | 소켓별 DRAM 읽기·쓰기 | Intel IMC free-running uncore(perf 이벤트) | 1초 / 0.1초 |
 | `mbm` | L3 도메인별 메모리 대역(로컬·전체, 코어 요청만) | resctrl MBM(마운트돼 있을 때) | 1초 / 0.1초 |
 | `gpu` | PCIe 송수신(헤더 포함), NVLink, SM·텐서·메모리 활동, 온도·전력·클럭·메모리 사용량(한도를 축으로) | DCGM(`dcgmi dmon`) | 0.5초 창 / 0.1초 창 |

@@ -40,6 +40,23 @@ class FakeHost:
         self._write(t, physical_package_id=socket)
         return self
 
+    def cpufreq(self, cpu, cur_khz, max_khz=None):
+        d = self.sys / "devices" / "system" / "cpu" / f"cpu{cpu}" / "cpufreq"
+        d.mkdir(parents=True, exist_ok=True)
+        self._write(d, scaling_cur_freq=cur_khz, cpuinfo_max_freq=max_khz)
+        return self
+
+    def node_meminfo(self, node, total_kb, free_kb, used_kb=None, file_kb=None):
+        d = self.sys / "devices" / "system" / "node" / f"node{node}"
+        d.mkdir(parents=True, exist_ok=True)
+        lines = [f"Node {node} MemTotal:       {total_kb} kB", f"Node {node} MemFree:        {free_kb} kB"]
+        if used_kb is not None:
+            lines.append(f"Node {node} MemUsed:        {used_kb} kB")
+        if file_kb is not None:
+            lines.append(f"Node {node} FilePages:      {file_kb} kB")
+        (d / "meminfo").write_text("\n".join(lines) + "\n")
+        return self
+
     def host_bridge(self, domain=0, bus=0x30, under=None):
         name = f"pci{domain:04x}:{bus:02x}"
         base = self.paths[under] if under else self.sys / "devices"

@@ -80,7 +80,8 @@ def test_irq_rates_by_numa_and_shared_irqs_are_left_out(node):
     v, _ = two_reads(ch, fields, env, "irq", StepClock(), interrupts)
     assert v["0000:17:00.0|irq_numa0"] == 520 and v["0000:17:00.0|irq_numa1"] == 100
     assert v["0000:98:00.0|irq_numa1"] == 0
-    assert KernelChannel().groups("always") == {"kernel": 10, "cpu": 10, "irq": 30000, "pcie_health": 30000}
+    assert KernelChannel().groups("always") == {"kernel": 10, "cpu": 10, "cpu_each": 10, "cpufreq": 1000, "numamem": 1000,
+                                                "irq": 30000, "pcie_health": 30000}
 
 
 def test_link_state_degraded_width_and_aer(node):
@@ -159,3 +160,59 @@ def test_a_kernel_that_does_not_count_irq_time_gets_no_irq_column(node):
     assert "cpu_irq" not in {f.metric for f in fields} and "cpu_busy" in {f.metric for f in fields}
     assert next(a for a in avail if a.metric == "cpu_irq").status == "unsupported"
 
+
+
+def test_busy_of_each_cpu_in_cores(node):
+    h, env, topo = node
+    proc_stat(h)
+    ch = KernelChannel()
+    fields, _ = ch.probe(env, tp.build(env), "always")
+    each = {f.target: f for f in fields if f.group == "cpu_each"}
+    assert len(each) == CPUS and each["cpu:64"].dims == {"socket": "socket:0", "limit": 1}
+    from observability.channels.kernel import user_hz
+    hz = user_hz()
+
+    def work():          # 2초 동안 CPU 3 은 user 1.5 + system 0.5 코어(꽉 참), CPU 40 은 softirq 만 0.25 코어
+        proc_stat(h, {3: (3 * hz, hz, 0, 0, 0), 40: (0, 0, 0, hz // 2, 2 * hz)})
+    v, fail = two_reads(ch, fields, env, "cpu_each", StepClock(), work, seconds=2.0)
+    assert v["cpu:3|cpu_busy_each"] == pytest.approx(2.0) and v["cpu:40|cpu_busy_each"] == pytest.approx(0.25)
+    assert v["cpu:0|cpu_busy_each"] == 0 and not fail
+
+
+def test_socket_clock_is_the_mean_of_its_cpus(node):
+    h, env, topo = node
+    proc_stat(h)
+    for c in range(CPUS):
+        h.cpufreq(c, 2_000_000 if c not in (3, 64) else 3_500_000, 3_500_000)
+    ch = KernelChannel()
+    fields, avail = ch.probe(env, tp.build(env), "always")
+    freq = {f.target: f for f in fields if f.group == "cpufreq"}
+    assert set(freq) == {"socket:0", "socket:1"} and freq["socket:0"].dims == {"cpus": 64, "limit": 3500}
+    v, fail = two_reads(ch, fields, env, "cpufreq", StepClock(), lambda: None)
+    assert v["socket:0|cpu_freq"] == pytest.approx((62 * 2000 + 2 * 3500) / 64)
+    assert v["socket:1|cpu_freq"] == pytest.approx(2000) and not fail
+
+
+def test_no_cpufreq_is_unsupported(node):
+    h, env, topo = node
+    proc_stat(h)
+    fields, avail = KernelChannel().probe(env, tp.build(env), "always")
+    assert not [f for f in fields if f.group == "cpufreq"]
+    assert ("cpu_freq", "unsupported") in {(a.metric, a.status) for a in avail}
+
+
+def test_free_and_used_memory_per_numa_node(node):
+    h, env, topo = node
+    proc_stat(h)
+    h.node_meminfo(0, total_kb=128 * 2 ** 20, free_kb=100 * 2 ** 20, used_kb=28 * 2 ** 20, file_kb=10 * 2 ** 20)
+    h.node_meminfo(1, total_kb=128 * 2 ** 20, free_kb=60 * 2 ** 20, used_kb=68 * 2 ** 20, file_kb=2 * 2 ** 20)
+    ch = KernelChannel()
+    fields, _ = ch.probe(env, tp.build(env), "always")
+    mem = {(f.target, f.metric): f for f in fields if f.group == "numamem"}
+    assert mem[("numa:0", "mem_free")].dims == {"limit": 128.0} and mem[("numa:1", "mem_file")].unit == "GiB"
+
+    def fill():
+        h.node_meminfo(0, total_kb=128 * 2 ** 20, free_kb=20 * 2 ** 20, used_kb=108 * 2 ** 20, file_kb=10 * 2 ** 20)
+    v, fail = two_reads(ch, fields, env, "numamem", StepClock(), fill)
+    assert v["numa:0|mem_free"] == pytest.approx(20) and v["numa:0|mem_used"] == pytest.approx(108)
+    assert v["numa:1|mem_free"] == pytest.approx(60) and not fail

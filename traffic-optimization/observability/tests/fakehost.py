@@ -46,6 +46,13 @@ class FakeHost:
         self._write(d, scaling_cur_freq=cur_khz, cpuinfo_max_freq=max_khz)
         return self
 
+    def cpuinfo(self, mhz):
+        """/proc/cpuinfo: {CPU: MHz} → CPU 마다 processor·cpu MHz 줄(x86 모양)."""
+        blocks = [f"processor\t: {c}\nmodel name\t: Fake CPU\ncpu MHz\t\t: {m:.3f}\n" for c, m in sorted(mhz.items())]
+        (self.root / "proc").mkdir(exist_ok=True)
+        (self.root / "proc" / "cpuinfo").write_text("\n".join(blocks))
+        return self
+
     def node_meminfo(self, node, total_kb, free_kb, used_kb=None, file_kb=None):
         d = self.sys / "devices" / "system" / "node" / f"node{node}"
         d.mkdir(parents=True, exist_ok=True)

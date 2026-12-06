@@ -193,6 +193,25 @@ def test_socket_clock_is_the_mean_of_its_cpus(node):
     assert v["socket:1|cpu_freq"] == pytest.approx(2000) and not fail
 
 
+def test_socket_clock_reads_proc_cpuinfo_once_per_tick(node):
+    """x86 의 scaling_cur_freq 는 CPU 하나에 약 20 ms 걸린다(CPU 128 개면 2.6 s, 1 s 주기가 3 s 로 늘어남)."""
+    h, env, topo = node
+    proc_stat(h)
+    for c in range(CPUS):
+        h.cpufreq(c, 2_000_000, 3_500_000)
+    h.cpuinfo({c: 3000.0 if c in (3, 64) else 1500.0 for c in range(CPUS)})
+    ch = KernelChannel()
+    fields, _ = ch.probe(env, tp.build(env), "always")
+    assert {f.target: f.dims for f in fields if f.group == "cpufreq"}["socket:0"] == {"cpus": 64, "limit": 3500}
+    seen = []
+    real = env.read_status
+    env.read_status = lambda path: (seen.append(path), real(path))[1]
+    v, fail = two_reads(ch, fields, env, "cpufreq", StepClock(), lambda: None)
+    assert seen == ["/proc/cpuinfo", "/proc/cpuinfo"]
+    assert v["socket:0|cpu_freq"] == pytest.approx((62 * 1500 + 2 * 3000) / 64)
+    assert v["socket:1|cpu_freq"] == pytest.approx(1500) and not fail
+
+
 def test_no_cpufreq_is_unsupported(node):
     h, env, topo = node
     proc_stat(h)

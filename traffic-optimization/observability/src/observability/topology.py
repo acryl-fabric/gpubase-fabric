@@ -150,9 +150,27 @@ def read_numa(env):
         mm = re.search(r"MemTotal:\s+(\d+)\s*kB", mem)
         nodes.append({"id": f"numa:{n}", "node": n, "cpus": cpus or None,
                       "socket": f"socket:{pkg}" if pkg is not None and pkg >= 0 else None,
-                      "mem_bytes": int(mm.group(1)) * 1024 if mm else None})
+                      "mem_bytes": int(mm.group(1)) * 1024 if mm else None,
+                      "smt": _smt_groups(env, cpus)})
     nodes.sort(key=lambda x: x["node"])
     return nodes
+
+
+def _smt_groups(env, cpus):
+    """노드 CPU 의 하이퍼스레드 짝 묶음(코어마다 thread_siblings_list), 첫 CPU 순. 하나라도 못 읽으면 None.
+
+    CPU 번호만으로는 짝을 알 수 없어(제조사·BIOS 마다 번호 규칙이 다르다) sysfs 를 그대로 옮긴다."""
+    groups = {}
+    for part in (cpus or "").split(","):
+        lo, _, hi = part.strip().partition("-")
+        if not lo.isdigit() or (hi and not hi.isdigit()):
+            return None
+        for c in range(int(lo), int(hi or lo) + 1):
+            text = env.read(f"{SYS_CPU}/cpu{c}/topology/thread_siblings_list")
+            if not text:
+                return None
+            groups.setdefault(text.strip(), _cpulist_first(text))
+    return [g for g, _ in sorted(groups.items(), key=lambda kv: kv[1])] or None
 
 
 def _attr_int(env, base, name, b=0):

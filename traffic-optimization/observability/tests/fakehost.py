@@ -29,7 +29,8 @@ class FakeHost:
             if v is not None:
                 (d / k).write_text(f"{v}\n")
 
-    def numa(self, node, cpus, socket, mem_kb=64 * 1024 * 1024):
+    def numa(self, node, cpus, socket, mem_kb=64 * 1024 * 1024, smt=None):
+        """smt = 하이퍼스레드 짝 묶음 목록(예: ["0,4", "1,5"]) → 묶음의 CPU 마다 thread_siblings_list."""
         d = self.sys / "devices" / "system" / "node" / f"node{node}"
         d.mkdir(parents=True, exist_ok=True)
         self._write(d, cpulist=cpus)
@@ -38,6 +39,12 @@ class FakeHost:
         t = self.sys / "devices" / "system" / "cpu" / f"cpu{first}" / "topology"
         t.mkdir(parents=True, exist_ok=True)
         self._write(t, physical_package_id=socket)
+        for g in smt or ():
+            members = [c for p in g.split(",") for c in range(int(p.split("-")[0]), int(p.split("-")[-1]) + 1)]
+            for c in members:
+                ct = self.sys / "devices" / "system" / "cpu" / f"cpu{c}" / "topology"
+                ct.mkdir(parents=True, exist_ok=True)
+                self._write(ct, thread_siblings_list=g)
         return self
 
     def cpufreq(self, cpu, cur_khz, max_khz=None):

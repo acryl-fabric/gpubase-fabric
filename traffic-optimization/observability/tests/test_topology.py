@@ -320,3 +320,19 @@ def test_rdma_port_netdev_comes_from_gid_0_and_is_unknown_when_ambiguous(tmp_pat
     ports = {p["id"]: (p["netdev"], p["netdev_source"]) for p in build(h)["rdma_ports"]}
     assert ports == {"rdma:mlx5_0/1": ("netdev:ens9f0np0", "gid_attrs"), "rdma:mlx5_1/1": (None, None),
                      "rdma:mlx5_2/1": ("netdev:ens10np0", "only_netdev")}
+
+
+def test_numa_smt_groups_follow_sysfs_siblings(tmp_path):
+    # 짝 번호 규칙은 기계마다 다르다(n 과 n+코어 수, 또는 이웃 번호) → sysfs 를 그대로 옮긴다
+    h = FakeHost(tmp_path)
+    h.numa(0, "0-1,4-5", 0, smt=["0,4", "1,5"])
+    h.numa(1, "2-3,6-7", 1, smt=["2-3", "6-7"])
+    numa = tp.read_numa(HostEnv(root=h.root))
+    assert [n["smt"] for n in numa] == [["0,4", "1,5"], ["2-3", "6-7"]]
+
+
+def test_numa_smt_is_none_when_any_sibling_list_is_missing(tmp_path, node):
+    h = FakeHost(tmp_path)
+    h.numa(0, "0-3", 0, smt=["0,2"])                  # CPU 1·3 의 짝 목록이 없다
+    assert tp.read_numa(HostEnv(root=h.root))[0]["smt"] is None
+    assert all(n["smt"] is None for n in node["numa"])  # 짝을 안 적은 가짜 호스트

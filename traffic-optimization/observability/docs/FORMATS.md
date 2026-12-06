@@ -107,7 +107,7 @@
 
 ## `topology.json`
 
-`schema`, `node`, `sources`(무엇으로 만들었나), `sockets`, `numa`(CPU 목록), `host_bridges`, `bridges`(역할: 루트 포트, 스위치 상·하향 포트, PCI 브리지), `devices`(종류, 링크, NUMA, netdev·RDMA 포트·블록 장치, GPU 세부, `label`·`label_source` = 사람이 보는 이름과 출처: GPU는 `GPU<n>`(`nvidia-smi` 번호, 모든 GPU에 번호가 없으면 BDF 순서 `bus_order`), NVMe는 커널 컨트롤러 이름 `nvme<n>`(`kernel`), 그 밖의 장치와 VF는 `null`. 이름은 표시에만 쓰고 id·열·자원 키는 BDF 그대로다), `links`(양 끝 최대 속도·폭, `cap_GBps` = 방향당 용량, 현재 속도·폭), `netdevs`(협상 속도, `line_GBps`), `rdma_ports`(링크 계층, 그 포트의 netdev와 출처), `pairs`(장치 쌍 관계와 공유 링크).
+`schema`, `node`, `sources`(무엇으로 만들었나), `sockets`, `numa`(CPU 목록, `smt` = 하이퍼스레드 짝 묶음 목록(sysfs `thread_siblings_list`, 하나라도 못 읽으면 `null`)), `host_bridges`, `bridges`(역할: 루트 포트, 스위치 상·하향 포트, PCI 브리지), `devices`(종류, 링크, NUMA, netdev·RDMA 포트·블록 장치, GPU 세부, `label`·`label_source` = 사람이 보는 이름과 출처: GPU는 `GPU<n>`(`nvidia-smi` 번호, 모든 GPU에 번호가 없으면 BDF 순서 `bus_order`), NVMe는 커널 컨트롤러 이름 `nvme<n>`(`kernel`), 그 밖의 장치와 VF는 `null`. 이름은 표시에만 쓰고 id·열·자원 키는 BDF 그대로다), `links`(양 끝 최대 속도·폭, `cap_GBps` = 방향당 용량, 현재 속도·폭), `netdevs`(협상 속도, `line_GBps`), `rdma_ports`(링크 계층, 그 포트의 netdev와 출처), `pairs`(장치 쌍 관계와 공유 링크).
 
 ## `merge`의 출력
 

@@ -116,6 +116,22 @@ def test_busy_cpu_set_of_the_victim_is_evidence_even_when_psi_stays_low(tmp_path
     assert sig["base"] == pytest.approx(15.0) and sig["mean"] == pytest.approx(90.0)
 
 
+def test_job_table_counts_cpu_share_only_for_jobs_on_the_victims_cpu_set(tmp_path):
+    v = alone(str(tmp_path / "V"), "V", {"g0_out": 0.2, **_busy(range(32, 40), 0.15)}, rate=10.0, cores=1.5)
+    x = alone(str(tmp_path / "X"), "X", {"dram1_r": 5.0}, cpus="32-39", cores=6.0)
+    y = alone(str(tmp_path / "Y"), "Y", {"dram1_r": 5.0}, cpus="48-55", cores=4.0)
+    blocks = [("X", 10, 60), ("Y", 10, 60)]
+    busy = {f"cpu{c}": during(blocks, 0.15, {"X": 0.9}) for c in range(32, 40)}
+    co = corun(str(tmp_path / "co"), "V", blocks, {"g0_out": 0.2, "dram1_r": during(blocks, 0.0, {"X": 10.0}), **busy},
+               n=70, vrate=lambda i: during(blocks, 10.0, {"X": 6.0})(i, None))
+    w = next(w for w in rank(predict([v, x, y]), co, "V")["windows"] if w["active"])
+    cpu = {r["kind"]: r for r in w["rows"]}["cpu"]["resource"]
+    assert w["first"]["resources"] == [cpu]
+    share = {j["job"]: j["first_share"][cpu] for j in w["jobs"]}
+    assert share["V"]["share"] == pytest.approx(0.2) and share["X"]["share"] == pytest.approx(0.8)
+    assert share["Y"] == {"alone": 0.0, "share": 0.0}                     # 다른 CPU 집합에서 일함
+
+
 def test_victim_gpu_activity_drop_without_gpu_sharing_is_a_symptom(tmp_path):
     v = alone(str(tmp_path / "V"), "V", {"procs0": 1.0, "sm0": 0.43, "g0_out": 0.2}, rate=10.0)
     blocks = [("X", 10, 60)]

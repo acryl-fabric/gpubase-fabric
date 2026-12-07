@@ -33,6 +33,9 @@ python -m observability rank PREDICTION CORUN --victim NAME [--from T --to T] [-
 행이 상한 아래에서 눌렸으면(압축 ≤ squeeze, 사용률 < under_cap) 같은 경로 이웃. 판독률 50% 미만인 행이 들면 단독으로
 두지 않는다. 묶음이 비면 참고 줄(공유 근거 없이 위치 신호만 signal_top 이상인 행, 붐빔 없이 사용률 ≥ hint_util 인
 공유 행 중 가장 높은 것). 마지막 줄 "관측 자원으로 설명 안 됨"은 늘 둔다.
+작업별 표(jobs): 창마다 피해와 함께 돈 아는 작업의 혼자 프로파일 자원 사용(쓰는 자원과 사양 비율, 바쁜 코어, 상주
+메모리), 이 창의 진행 변화(작업이 진행량을 남겼을 때), 먼저 볼 자원에서의 혼자 몫. 관리자가 옮길 작업을 정할 때 본다.
+상시 수집에서 작업별로 쪼갠 값이 아니다.
 """
 import json
 import os
@@ -403,6 +406,100 @@ def unexplained(first, slowdown):
     return {"name": UNEXPLAINED, "note": note}
 
 
+# ------------------------------------------------------------------ 작업별 표(혼자 프로파일 기준)
+
+def _rate_in(run, job, phase, a, b):
+    """실행에서 작업 단계의 [a, b] 진행 속도 (값, 단위). 진행 표시가 없으면 (None, None)."""
+    pname = next((n for n in run.progress if split_name(n)[0] == job and
+                  (phase is None or split_name(n)[1] == phase)), None)
+    if not pname:
+        return None, None
+    r, u, _, _ = run.progress_rate(pname, a, b)
+    return r, u
+
+
+def _cpus(ph):
+    sets = ((ph or {}).get("cpu") or {}).get("sets") or []
+    return set().union(*[parse_cpulist(s["cpus"]) for s in sets]) if sets else set()
+
+
+def _amount(res, ph):
+    """혼자 단계가 자원 행에 놓는 양: CPU 는 바쁜 코어 p50, GPU 연산은 SM 활동 p50, 더할 수 있는 자원은 p50(GB/s).
+    더할 수 없는 자원(NIC PCIe 정체 등)과 모르는 값은 None."""
+    if not ph:
+        return None
+    if res.kind == "cpu":
+        return (ph.get("cpu") or {}).get("cores_p50")
+    item = (ph.get("resources") or {}).get(res.id)
+    if not item or not (res.additive or res.kind == "gpu_compute"):
+        return None
+    return item.get("p50")
+
+
+def _uses_list(resources, ph, cfg):
+    """혼자 단계가 쓰는 자원 → [{resource, name, unit, p50, p95, spec_GBps, ratio_p50}], 사양 비율 큰 순.
+    쓴다 = 유휴 잡음 문턱을 넘음(rank 와 같은 기준). GPU 연산은 연산 프로세스가 있으면 쓰고 값은 SM 활동(0~1)."""
+    out = []
+    for res in resources:
+        item = ((ph or {}).get("resources") or {}).get(res.id)
+        if not item or res.kind in ("cpu", "nic_pcie"):
+            continue
+        if res.kind == "gpu_compute":
+            if (next(iter((item.get("signal_base") or {}).values()), 0) or 0) < 1:
+                continue
+            out.append({"resource": res.id, "name": res.name, "unit": "sm_active", "p50": item.get("p50"),
+                        "p95": item.get("p95"), "spec_GBps": None, "ratio_p50": item.get("p50")})
+        elif res.additive and uses(item, cfg):
+            p50, spec = item.get("p50"), res.spec_GBps
+            out.append({"resource": res.id, "name": res.name, "unit": "GBps", "p50": p50, "p95": item.get("p95"),
+                        "spec_GBps": spec, "ratio_p50": p50 / spec if spec and p50 is not None else None})
+    out.sort(key=lambda x: (x["ratio_p50"] is None, -(x["ratio_p50"] or 0.0), -(x["p50"] or 0.0)))
+    return out
+
+
+def job_table(pred, run, victim, vphase, active, spans, resources, first_ids, cfg):
+    """피해와 함께 돈 아는 작업마다: 혼자 프로파일의 자원 사용, 이 창에서의 진행 변화, 먼저 볼 자원에서의 혼자 몫.
+    spans = 분석 창 [a, b] 목록(합친 결과면 여럿, 진행 속도는 창 평균). 같이 돌 때의 작업별 사용을 상시 수집에서
+    쪼갠 값이 아니다. 몫 = 그 작업의 혼자 양 / 창에 있는 작업들의 혼자 양 합. CPU 는 피해 CPU 집합과 겹치는 작업만 센다."""
+    by_id = {r.id: r for r in resources}
+    entries = [(victim, vphase, True)] + [(j, p, False) for j, p in active]
+    phs = [alone_phase(pred, j, p) for j, p, _ in entries]
+    vset = _cpus(phs[0])
+    share = {}
+    for rid in first_ids:
+        res = by_id[rid]
+        vals = []
+        for (_, _, is_v), ph in zip(entries, phs):
+            x = _amount(res, ph)
+            if x is not None and res.kind == "cpu" and not is_v and not (vset & _cpus(ph)):
+                x = 0.0                                         # 피해 CPU 집합 밖에서 일함
+            vals.append(x)
+        tot = sum(x for x in vals if x)
+        share[rid] = [(x, x / tot if x is not None and tot > 0 else None) for x in vals]
+    out = []
+    for k, ((job, phase, is_v), ph) in enumerate(zip(entries, phs)):
+        prog = (ph or {}).get("progress") or {}
+        ar, au = prog.get("rate_per_s"), prog.get("unit")
+        got = [_rate_in(run, job, phase, a, b) for a, b in spans]
+        rs = [r for r, _ in got if r is not None]
+        units = {u for r, u in got if r is not None}
+        cr = sum(rs) / len(rs) if rs and len(units) == 1 else None
+        cu = units.pop() if cr is not None else None
+        cpu = (ph or {}).get("cpu") or {}
+        sets = cpu.get("sets") or []
+        means = [s.get("cores") for s in sets]
+        out.append({"job": job, "phase": phase, "victim": is_v, "profile": ph is not None,
+                    "alone": {"rate_per_s": ar, "unit": au, "cores_p50": cpu.get("cores_p50"),
+                              "cores_mean": sum(means) if means and None not in means else None,
+                              "cpus": ",".join(s["cpus"] for s in sets) or None,
+                              "rss_gib_max": ((ph or {}).get("memory") or {}).get("rss_gib_max"),
+                              "uses": _uses_list(resources, ph, cfg)},
+                    "corun": {"rate_per_s": cr, "unit": cu,
+                              "change": cr / ar - 1 if cr is not None and ar and cu == au else None},
+                    "first_share": {rid: {"alone": share[rid][k][0], "share": share[rid][k][1]} for rid in first_ids}})
+    return out
+
+
 # ------------------------------------------------------------------ 전체
 
 def rank(pred, co_path, victim, cfg=None, frm=None, to=None):
@@ -461,7 +558,9 @@ def rank(pred, co_path, victim, cfg=None, frm=None, to=None):
         rows, first, hints = decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, w["mode"])
         item = dict(w, notes=wnotes, progress={"name": pname, "rate_per_s": rate, "unit": unit},
                     reference_slowdown=slowdown, first=first, hints=hints, rows=rows,
-                    by_location=location_summary(rows), unexplained=unexplained(first, slowdown))
+                    by_location=location_summary(rows), unexplained=unexplained(first, slowdown),
+                    jobs=job_table(pred, co, victim, w["victim_phase"], w["active"], [(a, b)], resources,
+                                   first["resources"], cfg))
         out_ws.append(item)
         key = (w["victim_phase"], tuple(w["active"]))
         groups.setdefault(key, []).append((w, meas, v_items, k_items_of, v_cpu, k_cpus, rate, arate, unit, aunit))
@@ -476,7 +575,9 @@ def rank(pred, co_path, victim, cfg=None, frm=None, to=None):
         sl = (sum(rates) / len(rates) / lst[0][7] - 1) if rates and lst[0][7] and lst[0][8] == lst[0][9] else None
         merged.append({"victim_phase": vphase, "active": list(active), "mode": w0["mode"], "windows": len(lst),
                        "reference_slowdown": sl, "first": first, "hints": hints, "rows": rows,
-                       "by_location": location_summary(rows), "unexplained": unexplained(first, sl)})
+                       "by_location": location_summary(rows), "unexplained": unexplained(first, sl),
+                       "jobs": job_table(pred, co, victim, vphase, list(active), [x[0]["window"] for x in lst],
+                                         resources, first["resources"], cfg)})
     return {"schema": SCHEMA, "tool_version": VERSION, "created_ms": int(time.time() * 1000), "victim": victim,
             "prediction": {"schema": pred.get("schema"), "runs": [r.get("run_id") for r in pred.get("runs") or []],
                            "config": pred.get("config")},
@@ -622,6 +723,27 @@ def _fmt_row(r):
     return f"{r['name']} ({', '.join(p)})"
 
 
+def _fmt_job(j, names):
+    a, c = j["alone"], j["corun"]
+    p = [f"같이 {100 * c['change']:+.1f}%" if c["change"] is not None else "같이 진행 모름"]
+    if not j["profile"]:
+        return f"{j['job']}{'(피해)' if j['victim'] else ''}: " + ", ".join(p + ["혼자 프로파일 없음"])
+    if a["cores_p50"] is not None:
+        p.append(f"코어 {a['cores_p50']:.1f}" + (f"(평균 {a['cores_mean']:.1f})" if a["cores_mean"] is not None else ""))
+    if a["rss_gib_max"] is not None:
+        p.append(f"상주 {a['rss_gib_max']:.1f} GiB")
+    for u in a["uses"][:2]:
+        if u["unit"] == "sm_active":
+            p.append(f"{u['name']} SM {100 * (u['p50'] or 0):.0f}%")
+        else:
+            p.append(f"{u['name']} {u['p50']:.3g} GB/s" + (f"({100 * u['ratio_p50']:.0f}%)" if u["ratio_p50"] is not None
+                                                          else ""))
+    sh = [f"{names.get(rid, rid)} {100 * s['share']:.0f}%" for rid, s in j["first_share"].items() if s["share"] is not None]
+    if sh:
+        p.append("먼저 볼 자원 몫 " + ", ".join(sh))
+    return f"{j['job']}{'(피해)' if j['victim'] else ''}: " + ", ".join(p)
+
+
 def table(doc):
     lines = [f"피해 작업 {doc['victim']} — 먼저 볼 자원(판정 아님)"]
     for n in doc["notes"]:
@@ -657,6 +779,11 @@ def table(doc):
         for r in rest:
             lines.append(f"  [{r['tier']}] {_fmt_row(r)}")
         lines.append(f"  마지막 줄: {w['unexplained']['name']} — {w['unexplained']['note']}")
+        if w.get("jobs"):
+            names = {r["resource"]: r["name"] for r in w["rows"]}
+            lines.append("  작업별(사용은 혼자 프로파일, 변화는 이 창):")
+            for j in w["jobs"]:
+                lines.append("    " + _fmt_job(j, names))
         pe = w.get("peer")
         if pe and pe.get("peer_paused_us_pct") is not None:
             lines.append(f"  상대 노드 {pe['node']}: 우리 송신을 멈춘 시간 {pe['peer_paused_us_pct']:.2f}% ({pe['note']})")

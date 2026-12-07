@@ -16,7 +16,7 @@ import pytest
 from contention_fab import G0, G1, ND, alone, corun, during, tick
 from observability.__main__ import main
 from observability.contention import predict
-from observability.rank import rank
+from observability.rank import rank, table
 
 GOUT, G1OUT, LINE, NPCIE = f"n1/gpu_link:{G0}/out", f"n1/gpu_link:{G1}/out", f"n1/nic_line:{ND}/tx", f"n1/nic_pcie:{ND}"
 BLOCKS = [("INT", 20, 55), ("EXT", 65, 100), ("CTRL", 110, 145), ("INT", 155, 190)]
@@ -33,7 +33,7 @@ def _alones(tmp_path):
     return v, i, e, c
 
 
-def _corun(tmp_path, blocks=BLOCKS, extra=None):
+def _corun(tmp_path, blocks=BLOCKS, extra=None, marks=()):
     s = {"g0_out": during(blocks, 15.8, {"INT": 29.6, "EXT": 5.4}),
          "g0_in": during(blocks, 3.2, {"INT": 1.9, "EXT": 1.1}),
          "tx_phy": during(blocks, 13.4, {"INT": 8.0, "EXT": 18.0}),
@@ -41,7 +41,7 @@ def _corun(tmp_path, blocks=BLOCKS, extra=None):
          "dram0_r": during(blocks, 1.0, {"INT": 27.0, "EXT": 22.0, "CTRL": 27.0})}
     s.update(extra or {})
     rate = during(blocks, 100.0, {"INT": 60.0, "EXT": 33.0})
-    return corun(str(tmp_path / "co"), "V", blocks, s, n=200, vrate=lambda i: rate(i, None))
+    return corun(str(tmp_path / "co"), "V", blocks, s, n=200, vrate=lambda i: rate(i, None), extra_marks=marks)
 
 
 def _by_active(doc, job):
@@ -137,6 +137,41 @@ def test_victim_missing_and_no_segments(tmp_path):
     pw = predict([_alones(tmp_path)[0]], names=["W"])
     with pytest.raises(ValueError, match="구간이 없다"):
         rank(pw, co, "W")
+
+
+def _int_progress(rate):
+    """INT 가 같이 돈 구간마다 초당 rate 만큼 진행량을 남긴다(누적)."""
+    out, cum = [], 0.0
+    for a, b in [(20, 55), (155, 190)]:
+        for k in range(a, b):
+            out.append((tick(k), "progress", "INT/run", round(cum, 6), "steps"))
+            cum += rate
+    return out
+
+
+def test_job_table_shows_alone_use_corun_change_and_share_of_the_first_resources(tmp_path, capsys):
+    v, _, e, c = _alones(tmp_path)
+    i = alone(str(tmp_path / "INT2"), "INT", {"g0_out": lambda k, t: 29.3 if k >= 10 else 0.0,
+                                               "dram0_r": lambda k, t: 27.0 if k >= 10 else 1.0},
+              cpus="40-47", rate=50.0, rss=10.0)
+    doc = rank(predict([v, i, e, c]), _corun(tmp_path, marks=_int_progress(25.0)), "V")
+    w = _by_active(doc, "INT")[0]
+    jv, ji = w["jobs"]
+    assert (jv["job"], jv["victim"], ji["job"], ji["victim"]) == ("V", True, "INT", False)
+    assert jv["corun"]["change"] == pytest.approx(w["reference_slowdown"])
+    assert ji["corun"]["change"] == pytest.approx(-0.5, abs=0.02)
+    assert ji["alone"]["rss_gib_max"] == 10.0 and ji["alone"]["cores_p50"] == pytest.approx(1.5)
+    top = ji["alone"]["uses"][0]
+    assert top["resource"] == GOUT and top["ratio_p50"] == pytest.approx(29.3 / 31.5, rel=1e-3)
+    assert jv["first_share"][GOUT]["share"] == pytest.approx(15.8 / (15.8 + 29.3), rel=1e-3)
+    assert ji["first_share"][GOUT]["share"] == pytest.approx(29.3 / (15.8 + 29.3), rel=1e-3)
+    m = [x for x in doc["merged"] if [j for j, _ in x["active"]] == ["INT"]][0]
+    assert m["jobs"][1]["corun"]["change"] == pytest.approx(-0.5, abs=0.02)
+    ext = _by_active(doc, "EXT")[0]["jobs"][1]
+    assert ext["job"] == "EXT" and ext["corun"]["change"] is None      # EXT 는 진행량을 안 남김
+    text = table(doc)
+    assert "작업별(사용은 혼자 프로파일, 변화는 이 창):" in text
+    assert "INT: 같이 -50.0%, 코어 1.5(평균 1.5), 상주 10.0 GiB" in text and "EXT: 같이 진행 모름" in text
 
 
 def test_cli_rank_json_and_table(tmp_path, capsys):

@@ -5,7 +5,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""NIC 드라이버 통계에서 흐름 제어(pause·PFC), 물리 포트 바이트(mlx5), NIC 의 PCIe·수신 버퍼 정체(mlx5).
+"""NIC 드라이버 통계에서 흐름 제어(pause·PFC), 물리 포트 바이트(mlx5, 전체와 우선순위별), NIC 의 PCIe·수신 버퍼 정체(mlx5).
 
 PCIe·버퍼 정체(mlx5, 드라이버 문서 기준, 시험 노드 두 곳에서 이름 확인): NIC 가 호스트(PCIe)로 내보내는 요청이
 크레딧이 없어 멈춘 비율과 수신 버퍼 압박이다. 외부 네트워크가 아니라 노드 안 PCIe 쪽이 NIC 를 막는지 가른다.
@@ -55,6 +55,8 @@ TABLE = [
     ("ixgbe", r"^(rx|tx)_pb_(\d)_(pxon|pxoff)$", "{0}_prio{1}_{2}_frames", "frames", "{1}", "documented"),
 ]
 PHY_BYTES = {"mlx5_core": {"rx_bytes_phy": ("rx_phy", "to_host"), "tx_bytes_phy": ("tx_phy", "from_host")}}
+# 우선순위별 포트 바이트(같은 읽기): 응용마다 트래픽 클래스(DSCP → 우선순위)를 달면 응용별 대역을 NIC 쪽에서 센다
+PRIO_BYTES = {"mlx5_core": r"^(rx|tx)_prio(\d)_bytes$"}
 # 흐름 제어로 멈춘 시간(µs 누적) → 창 동안 멈춘 비율(%): (드라이버, 정규식, 지표 틀, 우선순위 틀)
 PAUSE_TIME = [("mlx5_core", r"^(rx|tx)_global_pause_duration$", "{0}_global_pause_time", "global"),
               ("mlx5_core", r"^(rx|tx)_prio(\d)_pause_duration$", "{0}_prio{1}_pause_time", "{1}")]
@@ -147,6 +149,14 @@ class PauseChannel(Channel):
                         fields.append(Field("pause", "ethtool", nd, metric, unit, kind, (f"eth:{ifname}:{name}",),
                                             calc="state" if gauge else "increment", scope="nic_pcie_rx_buffer",
                                             source=f"{drv} ethtool {name}", verified="documented", topo_ref=d["link"]))
+                        keys.append(name)
+                    elif PRIO_BYTES.get(drv) and re.match(PRIO_BYTES[drv], name):
+                        direction, prio = re.match(PRIO_BYTES[drv], name).groups()
+                        fields.append(Field("link", "ethtool", nd, f"{direction}_prio{prio}", "GBps", "rate",
+                                            (f"eth:{ifname}:{name}",), scale=1 / GB, scope="phy_port_priority",
+                                            direction="to_host" if direction == "rx" else "from_host",
+                                            dims={"priority": prio}, source=f"{drv} ethtool {name}",
+                                            verified="documented", topo_ref=d["link"]))
                         keys.append(name)
                     elif name in PHY_BYTES.get(drv, {}):          # 같은 읽기라 상시에도 비용이 없다
                         metric, direction = PHY_BYTES[drv][name]

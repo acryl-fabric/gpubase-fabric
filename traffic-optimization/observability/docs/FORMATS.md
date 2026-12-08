@@ -64,7 +64,7 @@
 | `topo_ref` | 대상이 걸린 토폴로지 링크 id(있으면) |
 | `metric`, `unit` | 지표 이름과 단위(`GBps`, `per_s`, `count`, `pct`, `ratio`, `cores`, `degC`, `W`, `MHz`, `GiB`, `reqs` 등) |
 | `kind` | `rate`(창 동안의 초당 값), `increment`(창 동안 늘어난 양), `state`(창 끝의 수준값), `ratio`(창 동안의 비율 0~1), `gauge`(온도·전력처럼 창 안 평균이나 그 순간의 수준값) |
-| `scope` | 무엇을 센 바이트인지(예: `block_payload` 데이터만, `pcie_tlp_with_headers` 헤더 포함, `phy_port_frames` 물리 포트 프레임, `netdev_frames` 커널 스택을 지난 프레임) |
+| `scope` | 무엇을 센 바이트인지(예: `block_payload` 데이터만, `pcie_tlp_with_headers` 헤더 포함, `phy_port_frames` 물리 포트 프레임, `phy_port_priority` 물리 포트의 한 우선순위 프레임(`dims.priority`), `netdev_frames` 커널 스택을 지난 프레임) |
 | `direction` | `to_host`(장치 → 호스트), `from_host`(호스트 → 장치), `tx`, `rx` 등. GPU `pcie_to_host`는 GPU에서 나가는 방향 |
 | `dims` | 차원과 설명: 우선순위·방향·종류 같은 차원, `limit`(축의 위 끝: GPU 전력 한도, NVMe 경고 온도, 소켓 CPU 수 등), `meaning` 등 |
 | `source`, `verified` | 원천 설명, 검증 상태(`measured` 실장비로 확인, `documented` 문서 기준, `unverified`) |

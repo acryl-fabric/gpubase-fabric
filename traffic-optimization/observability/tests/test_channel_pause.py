@@ -117,6 +117,29 @@ def test_increments_between_reads(node):
     assert v["netdev:ens9f1np1|rx_global_pause_frames"] == 0 and not fail
 
 
+def test_bytes_per_priority_are_port_rates_by_direction(node):
+    # 응용마다 트래픽 클래스(DSCP → 우선순위)를 달면 NIC 가 우선순위별로 센다(응용별 대역)
+    h, stats = node
+    for p in range(8):
+        stats["ens9f0np0"].update({f"rx_prio{p}_bytes": 0, f"tx_prio{p}_bytes": 0, f"tx_prio{p}_packets": 0})
+    env = env_of(h, stats)
+    ch = PauseChannel()
+    fields, _ = ch.probe(env, tp.build(env), "always")
+    prio = [f for f in fields if f.target == "netdev:ens9f0np0" and f.scope == "phy_port_priority"]
+    assert len(prio) == 16 and {f.channel for f in prio} == {"link"} and {f.unit for f in prio} == {"GBps"}
+    t1 = next(f for f in prio if f.metric == "tx_prio1")
+    assert (t1.direction, t1.dims) == ("from_host", {"priority": "1"})
+    assert next(f for f in prio if f.metric == "rx_prio0").direction == "to_host"
+    assert not any("packets" in f.metric for f in fields)
+
+    def traffic():                                    # 2초 동안 우선순위 1 에 4 GB, 2 에 1 GB 송신
+        stats["ens9f0np0"].update(tx_prio1_bytes=4_000_000_000, tx_prio2_bytes=1_000_000_000)
+    v, fail = two_reads(ch, fields, env, "ethtool", StepClock(), traffic, seconds=2.0)
+    assert v["netdev:ens9f0np0|tx_prio1"] == pytest.approx(2.0)
+    assert v["netdev:ens9f0np0|tx_prio2"] == pytest.approx(0.5)
+    assert v["netdev:ens9f0np0|tx_prio0"] == 0 and not fail
+
+
 def test_a_stuck_interface_times_out_and_is_skipped_until_it_returns(node):
     h, stats = node
     gate = threading.Event()

@@ -246,7 +246,7 @@ trademark rights. See [TRADEMARKS.md](TRADEMARKS.md).
 
 ## Acknowledgement <a name="ack"></a>
 
-This work was supported by [_Institute of Information & Communications Technology Planning & Evaluation (IITP)_](https://www.iitp.kr/) grant funded by the [_Ministry of Science and ICT (MSIT)_](https://www.msit.go.kr/), Republic of Korea (**No. RS-2026-25525457**, _Development of Ethernet Based GPU Cluster Network Fabric Systems and Optimization Technologies for Maximizing Network Efficiency in Large Scale Environments_).
+This work was supported by _Institute of Information & Communications Technology Planning & Evaluation (IITP)_ grant funded by the [_Ministry of Science and ICT (MSIT)_](https://www.msit.go.kr/), Republic of Korea (**No. RS-2026-25525457**, _Development of Ethernet Based GPU Cluster Network Fabric Systems and Optimization Technologies for Maximizing Network Efficiency in Large Scale Environments_).
 
 ---
 

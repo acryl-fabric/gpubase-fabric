@@ -28,9 +28,9 @@ python -m observability rank PREDICTION CORUN --victim NAME [--from T --to T] [-
 - 노출도 = 충족 / (충족 + 미충족), 판독률 = (충족 + 미충족) / 전체 칸. 근거별 충족 초를 함께.
 - 연관 근거: 칸별 피해 진행이 있으면 충족 칸 / 미충족 칸의 평균 진행 속도 비(각 assoc_min_bins 칸 이상).
 적격 행 = 피해 사용 + 공유 근거 + 판독 min_bins 칸 이상. 노출도·묶음별 요약·경합 표시는 적격 행에만.
-먼저 볼 묶음 = 적격 행 중 노출도 ≥ max(top_min, 최대 − co_margin) 또는 신호 노출 ≥ signal_top. 다만 근거가 눌림뿐이고
-사용률이 downstream_util 아래인 행은, 위치 신호·사용률 근거가 있는 행이 묶음에 있으면 빼고 "하류 눌림 가능"으로 적는다. 그리고 묶음 안
-행이 상한 아래에서 눌렸으면(압축 ≤ squeeze, 사용률 < under_cap) 같은 경로 이웃. 판독률 50% 미만인 행이 들면 단독으로
+먼저 볼 묶음 = 적격 행 중 노출도 ≥ max(top_min, 최대 − co_margin) 또는 신호 노출 ≥ signal_top. 다만 근거가 수요 미달뿐이고
+사용률이 downstream_util 아래인 행은, 위치 신호·사용률 근거가 있는 행이 묶음에 있으면 빼고 "앞단 영향 가능"으로 적는다. 그리고 묶음 안
+행이 상한 아래에서 수요 미달이면(압축 ≤ squeeze, 사용률 < under_cap) 같은 경로 이웃. 판독률 50% 미만인 행이 들면 단독으로
 두지 않는다. 묶음이 비면 참고 줄(공유 근거 없이 위치 신호만 signal_top 이상인 행, 붐빔 없이 사용률 ≥ hint_util 인
 공유 행 중 가장 높은 것). 마지막 줄 "관측 자원으로 설명 안 됨"은 늘 둔다.
 작업별 표(jobs): 창마다 피해와 함께 돈 아는 작업의 혼자 프로파일 자원 사용(쓰는 자원과 사양 비율, 바쁜 코어, 상주
@@ -251,7 +251,7 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                 p95 = sorted(obs)[min(len(obs) - 1, int(round(0.95 * (len(obs) - 1))))]
                 row["util_p95"] = p95 / sp
             else:
-                row["notes"].append("사양 미상: 사용률 없이 잔차·수요 눌림만")
+                row["notes"].append("사양 미상: 사용률 없이 잔차·수요 미달만")
             if vp is not None and bg_ok:
                 row["residual_GBps"] = o50 - bg - vp
                 row["residual_threshold_GBps"] = excess_threshold(v_item, cfg)
@@ -328,7 +328,7 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
         mx = top["exposure"] or 0
         cut = max(cfg["top_min"], mx - cfg["co_margin"])
         if set(top["met_s"]) == {"util"}:
-            cut = cfg["top_min"]        # 1위 근거가 사용률뿐이면(신호·눌림 없음) 간헐 병목을 밀어내지 않게 넓힌다
+            cut = cfg["top_min"]        # 1위 근거가 사용률뿐이면(신호·수요 미달 없음) 간헐 병목을 밀어내지 않게 넓힌다
         for r in el:
             if (r["exposure"] or 0) >= cut:
                 first.append(r["resource"])
@@ -340,12 +340,12 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
             res, r = by[rid]
             if r["compression"] is not None and r["compression"] <= cfg["squeeze"] and r["util"] is not None \
                     and r["util"] < cfg["under_cap"]:
-                r["why"].append("상한 아래에서 눌림")
+                r["why"].append("상한 아래에서 수요 미달")
                 for nb in res.neighbors:
                     if nb in by and nb not in first and by[nb][1]["uses"] is not False:   # 피해가 안 쓰는 이웃은 빼기
                         first.append(nb)
-                        why[nb] = f"같은 경로({r['name']} 상한 아래 눌림)"
-        # 하류 눌림: 근거가 눌림뿐이고 용량에서 먼 행은, 직접 근거(위치 신호·사용률)가 있는 행이 묶음에 있으면 묶음에서 뺀다.
+                        why[nb] = f"같은 경로({r['name']} 상한 아래 수요 미달)"
+        # 앞단 영향: 근거가 수요 미달뿐이고 용량에서 먼 행은, 직접 근거(위치 신호·사용률)가 있는 행이 묶음에 있으면 묶음에서 뺀다.
         # 앞단 병목으로 작업들이 느려져 그 자원을 덜 쓴 결과일 수 있다(X-03: NVMe 경합 때 소켓 메모리, 대조로 확인).
         direct = [rid for rid in first if set(by[rid][1]["met_s"]) & {"signal", "util"}]
         if direct:
@@ -356,7 +356,7 @@ def decide(resources, meas, v_items, k_items_of, v_cpu, k_cpus, cfg, mode):
                     first.remove(rid)
                     why.pop(rid, None)
                     names = ", ".join(by[d][1]["name"] for d in direct)
-                    r["why"].append(f"하류 눌림 가능: 근거가 눌림뿐이고 용량에서 멂(사용률 {100 * r['util']:.0f}%). "
+                    r["why"].append(f"앞단 영향 가능: 근거가 수요 미달뿐이고 용량에서 멂(사용률 {100 * r['util']:.0f}%). "
                                     f"{names} 쪽 병목으로 덜 쓴 결과일 수 있다")
     for rid, w in why.items():
         by[rid][1]["why"].append(w)
@@ -708,7 +708,7 @@ def _fmt_row(r):
     if r["eligible"]:
         p.append(f"노출 {100 * r['exposure']:.0f}%")
         if r["met_s"]:
-            p.append("붐빈 근거 " + "/".join(f"{ {'util': '사용률', 'signal': '신호', 'squeeze': '눌림'}[k]} {v}s"
+            p.append("붐빈 근거 " + "/".join(f"{ {'util': '사용률', 'signal': '신호', 'squeeze': '수요 미달'}[k]} {v}s"
                                             for k, v in r["met_s"].items()))
     if r["util"] is not None:
         p.append(f"사용률 {100 * r['util']:.0f}%")

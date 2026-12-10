@@ -60,7 +60,7 @@ def test_internal_external_control_known(tmp_path):
     external = _by_active(doc, "EXT")[0]
     assert external["first"]["shape"] == "공동 우선" and external["first"]["resources"] == [LINE, NPCIE]
     erow = {r["resource"]: r for r in external["rows"]}
-    assert "상한 아래에서 눌림" in erow[LINE]["why"] and erow[NPCIE]["why"][0].startswith("같은 경로")
+    assert "상한 아래에서 수요 미달" in erow[LINE]["why"] and erow[NPCIE]["why"][0].startswith("같은 경로")
     assert external["by_location"]["네트워크 쪽"] == 1.0
     control = _by_active(doc, "CTRL")[0]
     assert control["first"]["resources"] == []
@@ -232,7 +232,7 @@ def test_neighbour_the_victim_does_not_use_is_not_added(tmp_path):
     k_items = {"A": [{"p50": 5.0, "p95": 5.0}], "B": [{"p50": 0.0, "p95": 0.0}]}
     rows, first, _ = decide([a, b], meas, v_items, k_items, None, [], cfg, "K")
     by = {r["resource"]: r for r in rows}
-    assert by["A"]["compression"] == pytest.approx(0.75) and "상한 아래에서 눌림" in by["A"]["why"]
+    assert by["A"]["compression"] == pytest.approx(0.75) and "상한 아래에서 수요 미달" in by["A"]["why"]
     assert first["resources"] == ["A"] and by["B"]["tier"] == "피해가 거의 안 씀"
 
 
@@ -282,7 +282,7 @@ def test_pause_time_of_any_priority_is_a_port_level_cue(tmp_path):
 
 
 def test_memory_without_spec_still_shows_squeezed_demand(tmp_path):
-    # 소켓 메모리 사양(spec.json)이 없으면 사용률은 못 내도 혼자 수요 합 대비 눌림은 낸다
+    # 소켓 메모리 사양(spec.json)이 없으면 사용률은 못 내도 혼자 수요 합 대비 미달은 낸다
     DR = "n1/dram:socket:1"
     v = alone(str(tmp_path / "V"), "V", {"dram1_r": lambda k, t: 20.0 if k >= 10 else 1.0}, rate=10.0)
     m = alone(str(tmp_path / "M"), "M", {"dram1_r": lambda k, t: 30.0 if k >= 10 else 1.0}, cpus="40-47")
@@ -293,11 +293,11 @@ def test_memory_without_spec_still_shows_squeezed_demand(tmp_path):
     row = {r["resource"]: r for r in w["rows"]}[DR]
     assert row["util"] is None and row["compression"] == pytest.approx(38.0 / (1.0 + 19.0 + 29.0), rel=0.01)
     assert row["eligible"] and row["met_s"] == {"squeeze": row["bins"]} and w["first"]["resources"] == [DR]
-    assert "사양 미상" in " ".join(row["notes"]) and "상한 아래에서 눌림" not in row["why"]
+    assert "사양 미상" in " ".join(row["notes"]) and "상한 아래에서 수요 미달" not in row["why"]
 
 
 def test_without_spec_noise_level_use_is_not_use(tmp_path):
-    # 작업 전 구간의 잡음(±0.1 GB/s) 안의 사용(0.07 GB/s)은 쓰는 것이 아니다 → 공유·눌림으로 올라오지 않는다
+    # 작업 전 구간의 잡음(±0.1 GB/s) 안의 사용(0.07 GB/s)은 쓰는 것이 아니다 → 공유·수요 미달로 올라오지 않는다
     D0, D1 = "n1/dram:socket:0", "n1/dram:socket:1"
     v = alone(str(tmp_path / "V"), "V", {"dram0_r": lambda k, t: 1.07 if k >= 10 else 1.0 + 0.1 * (k % 2),
                                          "dram1_r": lambda k, t: 16.0 if k >= 10 else 1.0}, rate=10.0)
@@ -313,7 +313,7 @@ def test_without_spec_noise_level_use_is_not_use(tmp_path):
 
 
 def test_squeeze_needs_a_known_job_on_that_resource(tmp_path):
-    # 아는 동시 작업(EXT)이 GPU0 링크를 쓰지 않으면, 피해가 느려져 덜 쓴 것은 눌림이 아니다
+    # 아는 동시 작업(EXT)이 GPU0 링크를 쓰지 않으면, 피해가 느려져 덜 쓴 것은 수요 미달이 아니다
     w = _by_active(rank(predict(list(_alones(tmp_path))), _corun(tmp_path), "V"), "EXT")[0]
     row = {r["resource"]: r for r in w["rows"]}[GOUT]
     assert "squeeze" not in row["met_s"] and row["compression"] is None
@@ -341,10 +341,10 @@ def test_downstream_squeeze_far_from_capacity_leaves_the_first_group(tmp_path):
     assert rows["nvme"]["met_s"].get("signal") and set(rows["dram"]["met_s"]) == {"squeeze"}
     assert rows["dram"]["util"] < 0.5
     assert w["first"] == {"resources": [rows["nvme"]["resource"]], "shape": "단독"}
-    assert any(x.startswith("하류 눌림 가능") for x in rows["dram"]["why"])
+    assert any(x.startswith("앞단 영향 가능") for x in rows["dram"]["why"])
 
 
 def test_squeeze_only_rows_stay_when_nothing_has_direct_evidence(tmp_path):
-    w, rows = _pipeline(tmp_path, nvme_signal=False)        # NVMe 도 눌림뿐이면 둘 다 남는다(가를 근거가 없다)
+    w, rows = _pipeline(tmp_path, nvme_signal=False)        # NVMe 도 수요 미달뿐이면 둘 다 남는다(가를 근거가 없다)
     assert not rows["nvme"]["met_s"].get("signal")
     assert {rows["nvme"]["resource"], rows["dram"]["resource"]} <= set(w["first"]["resources"])

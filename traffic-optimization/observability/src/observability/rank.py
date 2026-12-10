@@ -663,7 +663,7 @@ PAUSE_TIME = ("tx", "rx")
 
 def peer_evidence(doc, peer_path, port=None, aligned=False):
     """상대 노드 실행의 흐름 제어(멈춘 시간 %, pause 프레임/초)를 창마다 붙인다(순위 키에는 넣지 않음).
-    상대의 tx = 상대가 우리를 멈춤(우리 송신 행의 단서), rx = 우리가 상대를 멈춤(우리 수신 행의 단서)."""
+    상대의 tx = 상대가 우리를 멈춤(우리 TX 행의 단서), rx = 우리가 상대를 멈춤(우리 RX 행의 단서)."""
     peer = RunIn(peer_path)
     targets = sorted({c["target"] for c in peer.columns if c.get("channel") == "pause"
                       and (c.get("metric") or "").endswith(("_pause_time", "pause_frames", "_pause_frames_all"))})
@@ -786,7 +786,7 @@ def table(doc):
                 lines.append("    " + _fmt_job(j, names))
         pe = w.get("peer")
         if pe and pe.get("peer_paused_us_pct") is not None:
-            lines.append(f"  상대 노드 {pe['node']}: 우리 송신을 멈춘 시간 {pe['peer_paused_us_pct']:.2f}% ({pe['note']})")
+            lines.append(f"  상대 노드 {pe['node']}: 우리 TX 를 멈춘 시간 {pe['peer_paused_us_pct']:.2f}% ({pe['note']})")
     rec = doc.get("recovery")
     if rec:
         lines.append(f"대조 실험(바꾼 자원: {rec['changed']}):")

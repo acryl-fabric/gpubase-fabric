@@ -57,7 +57,7 @@ def test_rows_locations_and_nic_split(tmp_path):
     assert line.location == "net" and pcie.location == "pcie"
     assert line.spec_GBps == 25.0 and line.scope == "phy_port_frames" and line.neighbors == (pcie.id,)
     assert pcie.cols == () and set(pcie.borrow) == {line.id, f"n1/nic_line:{ND}/rx"}
-    assert [c["metric"] for c in line.signals[0].cols] == ["rx_global_pause_time"]   # 송신 행 = 상대가 우리를 멈춤
+    assert [c["metric"] for c in line.signals[0].cols] == ["rx_global_pause_time"]   # TX 행 = 상대가 우리를 멈춤
     assert by[f"n1/gpu_compute:{GPU}"].pressure and not by[f"n1/gpu_compute:{GPU}"].additive
     assert by["n1/cpu:task_set"].pressure
     assert by[f"n1/gpu_link:{GPU}/out"].spec_GBps == 31.5

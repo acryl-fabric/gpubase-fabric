@@ -12,8 +12,8 @@
 
 | 행 | 분자 | 사양 | 위치 신호 |
 |---|---|---|---|
-| GPU 링크 나감/들어옴 | gpu pcie_to_host / pcie_from_host (GPU 가 센 몫, 헤더 포함) | 토폴로지 링크 cap_GBps | — |
-| NIC 회선 송신/수신 | link tx_phy / rx_phy (scope phy_port_frames). 없으면 netdev tx / rx 로 대신하고 "커널 스택 범위" 주석 | 그 포트의 협상 회선 속도(summary.line_GBps) | 송신: rx_*_pause_time(상대가 우리 송신을 멈춤), 수신: tx_*_pause_time(우리가 상대를 멈춤) |
+| GPU PCIe 링크 TX/RX (GPU 기준) | gpu pcie_to_host / pcie_from_host (GPU 가 센 몫, 헤더 포함, 목적지 구분 없음) | 토폴로지 링크 cap_GBps | — |
+| NIC 회선 TX/RX (NIC 기준) | link tx_phy / rx_phy (scope phy_port_frames). 없으면 netdev tx / rx 로 대신하고 "커널 스택 범위" 주석 | 그 포트의 협상 회선 속도(summary.line_GBps) | TX: rx_*_pause_time(상대가 우리 TX 를 멈춤), RX: tx_*_pause_time(우리가 상대를 멈춤) |
 | NIC PCIe 요청 정체 | 없음(신호만) | — | pcie_stalled_rd·_wr(읽기·쓰기 요청이 크레딧 부족으로 멈춘 비율) |
 | 소켓 메모리 | memory dram_read + dram_write (소켓 합) | spec.json `socket:N/dram` | — |
 | NVMe 읽기/쓰기 | link read / write | 링크 cap(물리 상한), spec.json `nvme:<BDF>/<방향>` 정격 | 같은 방향 지연 = 큐 깊이 / IOPS(ms) |
@@ -109,15 +109,16 @@ def build(run, spec=None, cfg=None):
         if d.get("kind") != "gpu":
             continue
         bdf, cap = d["id"], link_cap(d)
-        for direction, metric, label in (("out", "pcie_to_host", "나감"), ("in", "pcie_from_host", "들어옴")):
+        for direction, metric, label in (("out", "pcie_to_host", "TX"), ("in", "pcie_from_host", "RX")):
             cols = tuple(c for c in run.find(metric, target=bdf, channel="gpu") if c.get("unit") == "GBps")
             if not cols:
-                unobserved.append((f"GPU {bdf} 링크 {label}", f"열 {metric} 없음"))
+                unobserved.append((f"GPU {bdf} PCIe 링크 {label}", f"열 {metric} 없음"))
                 continue
-            out.append(Resource(rid("gpu_link", bdf, direction), "gpu_link", f"GPU {bdf} 링크 {label}", "pcie", direction,
-                                cols, cols[0].get("scope") or "", cap, "topology link cap_GBps" if cap else None,
+            out.append(Resource(rid("gpu_link", bdf, direction), "gpu_link", f"GPU {bdf} PCIe 링크 {label}", "pcie",
+                                direction, cols, cols[0].get("scope") or "", cap,
+                                "topology link cap_GBps" if cap else None,
                                 "physical_upper_bound" if cap else None, None, (), (), True, False, False, (),
-                                ("GPU 가 센 몫(헤더 포함), 같은 링크의 다른 기능은 안 보인다",), ()))
+                                ("GPU 가 센 몫(헤더 포함, 목적지 구분 없음: GPU ↔ 메모리와 GPU ↔ NIC 를 함께 센다), 같은 링크의 다른 기능은 안 보인다",), ()))
         procs = run.find("processes", target=bdf, channel="gpu")
         sm = tuple(run.find("sm_active", target=bdf, channel="gpu"))
         if procs:
@@ -147,9 +148,9 @@ def build(run, spec=None, cfg=None):
             prios = sorted({c["metric"].split("_")[1] for c in pcols})
             scope_note = "" if prios == ["global"] else " · 우선순위 " + "/".join(p.replace("prio", "") for p in prios) + \
                 " 중 최댓값(피해 흐름의 우선순위를 몰라 포트 단서)"
-            sigs = (Signal("흐름 제어로 멈춘 시간 %" + (" (상대가 우리 송신을 멈춤)" if direction == "tx" else " (우리가 상대를 멈춤)")
+            sigs = (Signal("흐름 제어로 멈춘 시간 %" + (" (상대가 우리 TX 를 멈춤)" if direction == "tx" else " (우리가 상대를 멈춤)")
                            + scope_note, pcols, "abs", _pct_threshold(pcols[0], pause_pct)),) if pcols else ()
-            name = f"NIC {target.split(':', 1)[1]} 회선 {'송신' if direction == 'tx' else '수신'}"
+            name = f"NIC {target.split(':', 1)[1]} 회선 {direction.upper()}"
             out.append(Resource(tx_id if direction == "tx" else rx_id, "nic_line", name, "net", direction, cols,
                                 cols[0].get("scope") or "", line, "netdev line_GBps" if line else None,
                                 "physical_upper_bound" if line else None, None, sigs,
@@ -159,7 +160,7 @@ def build(run, spec=None, cfg=None):
             sig = Signal("NIC PCIe 요청 정체 %(읽기·쓰기 중 큰 쪽)", tuple(stall), "abs", _pct_threshold(stall[0], stall_pct))
             out.append(Resource(pcie_id, "nic_pcie", f"NIC {target.split(':', 1)[1]} PCIe 요청 정체", "pcie", "", (), "",
                                 None, None, None, None, (sig,), tuple(made), False, False, False, tuple(made),
-                                ("신호만(회선 바이트를 PCIe 사용률로 쓰지 않는다). rd·wr 는 요청 종류이지 송수신 방향이 아니다",), ()))
+                                ("신호만(회선 바이트를 PCIe 사용률로 쓰지 않는다). rd·wr 는 요청 종류이지 TX·RX 방향이 아니다",), ()))
         if not made:
             unobserved.append((f"NIC {target} 회선", "물리 포트·netdev 바이트 열 없음"))
 

@@ -27,6 +27,7 @@ import tempfile
 import time
 
 from . import timeline
+from .topology import device_names, device_title
 from .run import prepare_out_file, write_atomic
 
 CHUNK = 1 << 20
@@ -111,13 +112,13 @@ def _fmt(v):
     return "—" if v is None else f"{v:.3g}"
 
 
-def summary_html(summary, run):
-    """summary.json 의 작업 구간(없으면 실행 전체) → 요약 표."""
+def summary_html(summary, run, names=None):
+    """summary.json 의 작업 구간(없으면 실행 전체) → 요약 표. names: 장치 이름(device_names)."""
     iv = next((i for i in summary.get("intervals", []) if i["name"] == "task"), (summary.get("intervals") or [None])[0])
     if iv is None:
         return ""
     head = f"<h2>요약 — {'작업 구간' if iv['name'] == 'task' else '실행 전체'} ({iv['duration_s']}초)</h2>"
-    return head + task_meta(summary, iv) + interval_table(iv, run) + NOTE
+    return head + task_meta(summary, iv) + interval_table(iv, run, names) + NOTE
 
 
 NOTE = ("<p class=sub>평균은 각 값의 실제 창과 구간의 겹침으로 가중했다. 사용률은 분자 열 / 링크 용량(평균 / p95). "
@@ -141,8 +142,9 @@ def task_meta(summary, iv, command=True):
     return f"<p class=meta>{' · '.join(parts)}</p>" if parts else ""
 
 
-def interval_table(iv, run):
-    """구간 하나의 열별 평균·p95·최대·사용률 표."""
+def interval_table(iv, run, names=None):
+    """구간 하나의 열별 평균·p95·최대·사용률 표. 대상 칸의 장치는 이름으로(GPU0 31:00.0)."""
+    names = names or {}
     cols = {c["col"]: c for c in run.get("columns", [])}
     util = {u["column"]: u for u in iv.get("utilization", [])}
     rows = []
@@ -168,13 +170,14 @@ def interval_table(iv, run):
         ucell = (f"{u['mean_pct']:.1f}% / {u['p95_pct']:.1f}%" + (" (회선)" if u.get("basis") == "ethernet" else "")
                  if u and u.get("mean_pct") is not None
                  else ("—" if not u else _e_reason(u.get("reason"))))
-        rows.append(f"<tr><td>{timeline._e('작업' if c.get('target') == 'task' else c.get('target'))}</td><td>{timeline._e(NAMES.get(metric, metric))}</td>"
+        tgt = '작업' if c.get('target') == 'task' else device_title(names, c.get('target'))
+        rows.append(f"<tr><td>{timeline._e(tgt)}</td><td>{timeline._e(NAMES.get(metric, metric))}</td>"
                     f"<td>{_fmt(st['mean'])}</td><td>{_fmt(st['p95'])}</td><td>{_fmt(st['max'])}</td>"
                     f"<td>{timeline._e(UNIT.get(c.get('unit'), c.get('unit')))}</td><td>{ucell}</td></tr>")
     for target, d in sorted((iv.get("nvme") or {}).items()):     # 요약이 계산한 NVMe 평균 지연(요청 가중)
         for k in ("read_await_ms", "write_await_ms"):
             if d.get(k) is not None:
-                rows.append(f"<tr><td>{timeline._e(target)}</td><td>{timeline._e(NAMES[k])}</td><td>{_fmt(d[k])}</td>"
+                rows.append(f"<tr><td>{timeline._e(device_title(names, target))}</td><td>{timeline._e(NAMES[k])}</td><td>{_fmt(d[k])}</td>"
                             f"<td>—</td><td>—</td><td>ms</td><td>—</td></tr>")
     return ("<table class=sum><tr><th>대상</th><th>지표</th><th>평균</th><th>p95</th><th>최대</th><th>단위</th>"
             "<th>사용률 평균 / p95</th></tr>" + "".join(rows) + "</table>")
@@ -210,7 +213,7 @@ def segment_report(topo, run, rows, segs, points, summary):
         iv = ivs.get(name)
         body.append(f"<h3>구간 {timeline._e(sg['name'])} — {(sg['end_ms'] - sg['start_ms']) / 1000:.3g}초 "
                     f"({_clock(sg['start_ms'])}~{_clock(sg['end_ms'])})</h3>"
-                    + (task_meta(summary, iv, command=False) + interval_table(iv, run) if iv else "")
+                    + (task_meta(summary, iv, command=False) + interval_table(iv, run, device_names(topo)) if iv else "")
                     + f"<div class=wrap>{timeline.timeline_svg(topo, run.get('columns', []), part, a, b, lines)}</div>")
     return head + NOTE, "".join(body)
 
@@ -240,7 +243,7 @@ def render_run(out, window_s=None, refresh_s=None):
     if os.path.exists(sp) and not refresh_s:
         with open(sp, encoding="utf-8") as f:
             summ = json.load(f)
-        extra = summary_html(summ, run)
+        extra = summary_html(summ, run, device_names(topo))
     title = f"{'작업 프로파일' if t else '노드 모니터링'} — {run.get('node')}"
     if t and not refresh_s:
         from .summary import marks_of

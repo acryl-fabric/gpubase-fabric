@@ -209,12 +209,13 @@ def _refs(env, bdf):
             nd, src = _port_netdev(env, dev, port, ll, netdevs)
             rdma_ports.append({"id": f"rdma:{dev}/{port}", "device": dev, "port": int(port) if port.isdigit() else port,
                                "link_layer": ll, "function": bdf, "netdev": nd, "netdev_source": src})
-    block = []
+    block, ctrls = [], []
     for ctrl in env.listdir(f"{base}/nvme") or []:
+        ctrls.append(ctrl)
         for ns in env.listdir(f"{base}/nvme/{ctrl}") or []:
             if re.match(rf"^{re.escape(ctrl)}n\d+$", ns) or re.match(r"^nvme\d+c\d+n\d+$", ns):
                 block.append(ns)
-    return netdevs, rdma_ports, block
+    return netdevs, rdma_ports, block, sorted(ctrls)
 
 
 # --------------------------------------------------------------------------- 만들기
@@ -274,13 +275,13 @@ def build(env=None, include_all=False, node=None, pairs="default"):
                             "numa": _numa_id(a["numa"]), "max_speed_gts": a["max_speed"],
                             "max_width": a["max_width"]})
         else:
-            netdevs, rdma, block = _refs(env, bdf)
+            netdevs, rdma, block, ctrls = _refs(env, bdf)
             devices.append({"id": bdf, "kind": kind_of(bdf) or "other", "class": f"0x{a['class']:06x}" if a["class"] is not None else None,
                             "vendor": _hex4(a["vendor"]), "device": _hex4(a["device"]),
                             "numa": _numa_id(a["numa"]), "parent": p, "driver": a["driver"],
                             "physfn": a["physfn"], "link": None,
                             "netdevs": [f"netdev:{n}" for n in netdevs], "rdma_ports": [r["id"] for r in rdma],
-                            "rdma": bool(rdma), "block_devices": block, "_rdma": rdma})
+                            "rdma": bool(rdma), "block_devices": block, "nvme_controllers": ctrls, "_rdma": rdma})
     # 링크: 위쪽이 PCI 브리지(루트 포트, 스위치 하향 포트, PCI 브리지)인 기능마다. 스위치 상향 포트와
     # 하향 포트 사이는 스위치 안쪽이라 링크로 두지 않는다. VF 는 PF 의 링크를 쓴다.
     roles = {b["id"]: b["role"] for b in bridges}
@@ -332,7 +333,7 @@ def build(env=None, include_all=False, node=None, pairs="default"):
         "rdma_ports": rdma_ports,
     }
     topo["pairs"] = device_pairs(topo, pairs) if pairs != "none" else []
-    return topo
+    return label_devices(topo)
 
 
 def _role(bdf, parent, children, kind_of):
@@ -371,6 +372,61 @@ def path_to_host(topo, item_id):
         out.append(x)
         x = parents.get(x)
     return out
+
+
+# --------------------------------------------------------------------------- 사람이 보는 이름
+
+_NVME_NS = re.compile(r"^nvme(\d+)(?:c(\d+))?n\d+$")
+
+
+def _nvme_controllers(d):
+    """NVMe 기능의 커널 컨트롤러 이름들. 옛 기록(`nvme_controllers` 없음)은 블록 장치 이름으로 얻는다:
+    다중 경로의 숨은 경로 `nvmeXcYnZ` 는 컨트롤러 Y, 아니면 `nvmeXnY` 의 X(다중 경로가 아닐 때 컨트롤러 번호)."""
+    if d.get("nvme_controllers") is not None:
+        return set(d["nvme_controllers"])
+    ms = [m for m in map(_NVME_NS.match, d.get("block_devices") or []) if m]
+    return {f"nvme{m.group(2) or m.group(1)}" for m in ms}
+
+
+def device_labels(topo):
+    """장치 id(BDF) → (이름, 출처). 이름은 표시에만 쓰고, 키와 열 이름은 BDF 그대로다.
+
+    GPU: 모든 GPU 에 nvidia-smi 번호가 있으면 `GPU<번호>`(출처 `nvidia-smi`), 아니면 BDF 순서로 `GPU0`, `GPU1` …
+    (출처 `bus_order`. nvidia-smi 번호도 보통 이 순서다). NVMe: 커널 컨트롤러 이름(`nvme0`, 출처 `kernel`).
+    VF, 그 밖의 장치, 컨트롤러가 하나가 아닌 NVMe 는 넣지 않는다(표시는 BDF).
+    이름이 없는 옛 기록도 같은 규칙으로 이름을 얻는다."""
+    devs = [d for d in topo.get("devices") or [] if not d.get("physfn")]
+    out = {}
+    gpus = sorted((d for d in devs if d.get("kind") == "gpu"), key=lambda d: bdf_key(d["id"]))
+    idx = [(d.get("gpu") or {}).get("index") for d in gpus]
+    if gpus and all(isinstance(i, int) for i in idx) and len(set(idx)) == len(idx):
+        out.update({d["id"]: (f"GPU{i}", "nvidia-smi") for d, i in zip(gpus, idx)})
+    else:
+        out.update({d["id"]: (f"GPU{n}", "bus_order") for n, d in enumerate(gpus)})
+    for d in devs:
+        if d.get("kind") == "nvme":
+            ctrls = _nvme_controllers(d)
+            if len(ctrls) == 1:
+                out[d["id"]] = (ctrls.pop(), "kernel")
+    return out
+
+
+def device_names(topo):
+    """장치 id(BDF) → 이름(device_labels 의 이름만). 이름이 없는 장치는 빠진다."""
+    return {k: v[0] for k, v in device_labels(topo).items()}
+
+
+def device_title(names, target):
+    """화면 줄의 장치 이름: 이름이 있으면 "GPU0 31:00.0"(이름 + 도메인을 뺀 bus ID), 없으면 target 그대로."""
+    return f"{names[target]} {target[5:]}" if target in names else target
+
+
+def label_devices(topo):
+    """device_labels 를 장치마다 `label`·`label_source` 로 적는다(이름이 없으면 null)."""
+    labels = device_labels(topo)
+    for d in topo.get("devices") or []:
+        d["label"], d["label_source"] = labels.get(d["id"], (None, None))
+    return topo
 
 
 # --------------------------------------------------------------------------- 장치 쌍

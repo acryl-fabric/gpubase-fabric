@@ -44,7 +44,7 @@ def test_collect_writes_the_monitoring_page(host, tmp_path):
     assert calls == [(1800, 10.0)] * len(calls) and len(calls) >= 2               # 수집 중 10초마다
     text = html.read_text()                                                       # 끝: 이 프로세스가 마지막 판
     assert "http-equiv='refresh'" not in text and "상태 <b>finished</b>" in text and "수집 끝 — 마지막 30분" in text
-    for title in ("RNIC 17:00.0", "NVMe 98:00.0", "노드 압박 (PSI)"):
+    for title in ("RNIC 17:00.0", "nvme0 98:00.0", "노드 압박 (PSI)"):           # NVMe 는 커널 이름
         assert title in text
     assert text.count("<svg") == 2                                                # 토폴로지 + 타임라인
 

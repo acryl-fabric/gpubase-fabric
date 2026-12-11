@@ -55,7 +55,8 @@ def test_files_and_text_tree(tmp_path, capsys):
     cli.main(["topo", "--no-tools"], env=env)
     text = capsys.readouterr().out
     assert "소켓 1  NUMA 1 (CPU 32-63,96-127)" in text
-    assert "0000:98:00.0  nvme  [Gen3 x4, 3.9 GB/s]  nvme0n1" in text
+    assert "0000:98:00.0  nvme0  [Gen3 x4, 3.9 GB/s]  nvme0n1" in text      # 이름은 bus ID 옆에
+    assert "0000:4b:00.0  GPU1  [" in text
     assert "0000:03:00.0  display  [링크 정보 없음]" in text
 
 
@@ -69,6 +70,13 @@ def html_of(tmp_path, h=None, lspci=""):
     from observability import topology_enrich
     topology_enrich.enrich(t, env)
     return t, th.render(t)
+
+
+def test_html_boxes_and_matrix_show_device_names_with_bus_ids(tmp_path):
+    _, page = html_of(tmp_path)
+    assert ">GPU0<" in page and ">GPU1<" in page and ">nvme0<" in page          # 상자 제목
+    assert ">31:00.0" in page                                                    # 상자 아랫줄의 bus ID
+    assert "<th>GPU0 31:00.0</th>" in page and "<th>nvme0 98:00.0</th>" in page  # 관계표 머리
 
 
 def test_html_has_no_script_and_escapes_names(tmp_path):

@@ -107,7 +107,7 @@ def _tree(topo):
             n["lines"] = [f"{it['parent']}" if role == "root_port" else ""]
         else:
             n["kind"] = _display_kind(it) if not n["children"] else "node"
-            n["title"] = KIND_NAME.get(n["kind"], "장치")
+            n["title"] = it.get("label") or KIND_NAME.get(n["kind"], "장치")     # GPU0, nvme0 (bus ID 는 아래 줄)
             model = _short_name(it)
             n["lines"] = [model if len(model) <= 26 else model[:25] + "…"] + [
                 " ".join([d["id"][5:]] + [r.split(":", 1)[1] for r in d["netdevs"][:1] + d["rdma_ports"]]
@@ -281,7 +281,7 @@ def matrix(topo):
     if len(shown) < 2:
         return "<p class=note>관계를 볼 장치가 둘 이상 없다.</p>"
     nv = {frozenset((p["a"], p["b"])): p.get("nvidia_smi") for p in topo["pairs"]}
-    label = {d["id"]: f"{KIND_NAME[_display_kind(d)]} {d['id'][5:]}" for d in shown}
+    label = {d["id"]: f"{d.get('label') or KIND_NAME[_display_kind(d)]} {d['id'][5:]}" for d in shown}
     out = ["<table><tr><th></th>" + "".join(f"<th>{_e(label[d['id']])}</th>" for d in shown) + "<th>NUMA</th></tr>"]
     for a in shown:
         out.append(f"<tr><th>{_e(label[a['id']])}</th>")

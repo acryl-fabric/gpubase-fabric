@@ -34,7 +34,8 @@ import sys
 
 from .page import tail_rows
 from . import marks as mk
-from .run import dumps, prepare_out_file, write_atomic
+from .run import dumps, prepare_out_file, target_key, write_atomic
+from .topology import device_names
 
 SCHEMA = "gpubase-fabric.observation-summary/v1alpha1"
 NO_LINK_UTIL = "장치 쪽 카운터로는 링크 전체 사용량을 직접 관측하지 못한다"
@@ -284,10 +285,12 @@ def brief(summary, topo):
               or ivs[:1])
     if not picked:
         return "요약할 줄이 없다\n"
-    return "".join(_brief_one(summary, iv) for iv in picked)
+    names = device_names(topo or {})
+    names.update({target_key(b): n for b, n in list(names.items())})     # 열 이름 속 대상(0000_31_00_0)도
+    return "".join(_brief_one(summary, iv, names) for iv in picked)
 
 
-def _brief_one(summary, iv):
+def _brief_one(summary, iv, names):
     cs = iv["columns"]
     lines = [f"[{iv['name']}] {iv['duration_s']}초"]
     t = summary.get("task")
@@ -310,12 +313,12 @@ def _brief_one(summary, iv):
             continue
         ch, metric = name[0], name[2]
         if ch == "gpu" and metric.split("_")[0] in ("sm", "gr", "pcie"):
-            lines.append(f"gpu {name[1]} {metric}: 평균 {st['mean']:.3g} · p95 {st['p95']:.3g}")
+            lines.append(f"gpu {names.get(name[1], name[1])} {metric}: 평균 {st['mean']:.3g} · p95 {st['p95']:.3g}")
         elif ch in ("memory", "mbm") or (ch == "link" and st["mean"] > 0.001):
-            lines.append(f"{ch} {name[1]} {metric}: 평균 {st['mean']:.3g} · p95 {st['p95']:.3g}")
+            lines.append(f"{ch} {names.get(name[1], name[1])} {metric}: 평균 {st['mean']:.3g} · p95 {st['p95']:.3g}")
     for u in iv["utilization"]:
         if u.get("mean_pct") is not None and u["mean_pct"] >= 0.1:
-            lines.append(f"사용률 {u['kind']} {u['device']} {u['direction']}: 평균 {u['mean_pct']:.1f}% · p95 {u['p95_pct']:.1f}%")
+            lines.append(f"사용률 {u['kind']} {names.get(u['device'], u['device'])} {u['direction']}: 평균 {u['mean_pct']:.1f}% · p95 {u['p95_pct']:.1f}%")
     return "\n".join(lines) + "\n"
 
 

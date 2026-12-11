@@ -61,6 +61,7 @@ def test_dev_node_devices_and_kinds(node):
     port = {p["id"]: p for p in node["rdma_ports"]}["rdma:mlx5_0/1"]
     assert (port["netdev"], port["netdev_source"]) == ("netdev:ens9f0np0", "gid_attrs")
     assert devs["0000:98:00.0"]["block_devices"] == ["nvme0n1"]
+    assert devs["0000:98:00.0"]["nvme_controllers"] == ["nvme0"] and devs["0000:31:00.0"]["nvme_controllers"] == []
     assert devs["0000:31:00.0"]["driver"] == "nvidia"
     assert devs["0000:98:00.0"]["numa"] == "numa:1"
 
@@ -103,6 +104,34 @@ def test_references_resolve(node):
             assert ref is None or ref in ids, ref
     for l in node["links"]:
         assert l["upstream"] in ids and all(f in ids for f in l["functions"])
+
+
+def test_gpus_and_nvme_get_display_names_and_keys_stay_bdf(node):
+    """이름은 표시용이다. GPU 는 BDF 순서(nvidia-smi 가 없을 때), NVMe 는 커널 컨트롤러 이름."""
+    devs = by_id(node["devices"])
+    assert {k: (v["label"], v["label_source"]) for k, v in devs.items() if v["label"]} == {
+        "0000:31:00.0": ("GPU0", "bus_order"), "0000:4b:00.0": ("GPU1", "bus_order"),
+        "0000:98:00.0": ("nvme0", "kernel")}
+    assert devs["0000:17:00.0"]["label"] is None and devs["0000:17:00.0"]["label_source"] is None
+    assert tp.device_names(node) == {"0000:31:00.0": "GPU0", "0000:4b:00.0": "GPU1", "0000:98:00.0": "nvme0"}
+
+
+def test_display_names_follow_nvidia_smi_numbers_and_old_records():
+    gpu = lambda bdf, index=None: {"id": bdf, "kind": "gpu", "gpu": None if index is None else {"index": index}}
+    # nvidia-smi 번호가 BDF 순서와 달라도 번호를 따른다
+    t = {"devices": [gpu("0000:31:00.0", 1), gpu("0000:ca:00.0", 0)]}
+    assert tp.device_labels(t) == {"0000:31:00.0": ("GPU1", "nvidia-smi"), "0000:ca:00.0": ("GPU0", "nvidia-smi")}
+    # 한 GPU 라도 번호가 없으면 모두 BDF 순서(섞으면 이름이 겹칠 수 있다)
+    t = {"devices": [gpu("0000:ca:00.0", 0), gpu("0000:31:00.0")]}
+    assert tp.device_names(t) == {"0000:31:00.0": "GPU0", "0000:ca:00.0": "GPU1"}
+    # VF 는 이름이 없다. NVMe 는 sysfs 컨트롤러 이름, 옛 기록은 블록 장치 이름으로(다중 경로 숨은 경로는
+    # 컨트롤러 번호 Y: nvme<서브시스템>c<Y>n<ns>), 컨트롤러가 하나가 아니면 모른다
+    t = {"devices": [dict(gpu("0000:31:00.0"), physfn=None), dict(gpu("0000:31:00.4"), physfn="0000:31:00.0"),
+                     {"id": "0000:97:00.0", "kind": "nvme", "block_devices": ["nvme0n1"], "nvme_controllers": ["nvme1"]},
+                     {"id": "0000:98:00.0", "kind": "nvme", "block_devices": ["nvme0c2n1"]},
+                     {"id": "0000:99:00.0", "kind": "nvme", "block_devices": ["nvme3n1", "nvme4n1"]},
+                     {"id": "0000:9a:00.0", "kind": "nvme", "block_devices": [], "nvme_controllers": []}]}
+    assert tp.device_names(t) == {"0000:31:00.0": "GPU0", "0000:97:00.0": "nvme1", "0000:98:00.0": "nvme2"}
 
 
 # --------------------------------------------------------------------------- 다른 모양의 서버

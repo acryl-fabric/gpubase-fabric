@@ -18,6 +18,7 @@ import html
 import time
 
 from . import topology_html
+from .topology import device_names
 
 PLOT_W, STRIP_H, LABEL_W, STAT_X = 860, 58, 230, 40
 COLORS = {"gpu": "#2e7d32", "rnic": "#1565c0", "nic": "#4f7fae", "nvme": "#c96a12", "memory": "#b5473a", "node": "#6a4fb3",
@@ -65,6 +66,7 @@ def strips(topo, columns):
             charts.append(("명령어·사이클", None, "G/s", ic))
         if charts:
             out.append(("작업", "감싼 명령과 그 자식·스레드", "task", charts))
+    dev_names = device_names(topo)     # GPU0, nvme0 (옛 기록도 같은 규칙)
     for d in topo["devices"]:
         if d.get("physfn") or d["kind"] not in ("gpu", "nic", "nvme"):
             continue
@@ -152,7 +154,8 @@ def strips(topo, columns):
                             + (d.get("block_devices") or []))
             name = (d.get("gpu") or {}).get("name") or d.get("model") or ""
             sub = (refs + "  " + name).strip()
-            out.append((f"{ {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]} {d['id'][5:]}",
+            kname = dev_names.get(d["id"]) or {'rnic': 'RNIC', 'gpu': 'GPU', 'nvme': 'NVMe', 'nic': 'NIC'}[kind]
+            out.append((f"{kname} {d['id'][5:]}",
                         sub if len(sub) <= 26 else sub[:25] + "…", kind, charts))
     numa_of = {s["id"]: s.get("numa") or [] for s in topo.get("sockets") or []}
     sockets = sorted({c["target"] for c in columns if c.get("role") == "value" and (c.get("channel") in ("memory", "mbm")

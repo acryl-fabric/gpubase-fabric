@@ -173,3 +173,26 @@ def test_the_report_page_of_a_wrapped_run_marks_the_job_and_shows_the_summary(ho
     assert "요약 — 작업 구간" in text and "<code>sh -c sleep 0.3</code>" in text and "CPU 사용" in text
     assert main(["page", str(out), "--html", str(tmp_path / "again.html")]) == 0      # 다시 그려도 같다
     assert "요약 — 작업 구간" in (tmp_path / "again.html").read_text()
+
+
+def test_brief_and_tables_name_devices_and_keep_bus_ids_in_keys():
+    """사람이 읽는 줄은 GPU0·nvme0, 열 이름과 요약 키는 BDF 그대로."""
+    from observability import page
+    topo = {"devices": [{"id": "0000:31:00.0", "kind": "gpu"}, {"id": "0000:98:00.0", "kind": "nvme",
+                                                                "nvme_controllers": ["nvme0"]}]}
+    iv = {"name": "task", "duration_s": 10, "columns": {
+        "gpu__0000_31_00_0__pcie_to_host_GBps": {"mean": 1.5, "p95": 2.0, "max": 2.5},
+        "link__0000_98_00_0__read_GBps": {"mean": 0.5, "p95": 0.6, "max": 0.7}},
+        "utilization": [{"kind": "gpu_pcie_share", "column": "gpu__0000_31_00_0__pcie_to_host_GBps",
+                         "device": "0000:31:00.0", "direction": "out", "mean_pct": 6.0, "p95_pct": 8.0}],
+        "nvme": {"0000:98:00.0": {"read_await_ms": 0.2}}}
+    text = sm.brief({"intervals": [iv]}, topo)
+    assert "gpu GPU0 pcie_to_host_GBps: 평균 1.5" in text and "link nvme0 read_GBps: 평균 0.5" in text
+    assert "사용률 gpu_pcie_share GPU0 out" in text
+    run = {"columns": [{"col": "gpu__0000_31_00_0__pcie_to_host_GBps", "channel": "gpu", "metric": "pcie_to_host",
+                        "target": "0000:31:00.0", "unit": "GBps"},
+                       {"col": "link__0000_98_00_0__read_GBps", "channel": "link", "metric": "read",
+                        "target": "0000:98:00.0", "unit": "GBps"}]}
+    table = page.interval_table(iv, run, sm.device_names(topo))
+    assert "<td>GPU0 31:00.0</td>" in table and "<td>nvme0 98:00.0</td>" in table
+    assert "0000:31:00.0" not in table

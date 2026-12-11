@@ -53,7 +53,8 @@ def text_tree(topo):
                 "링크 정보 없음" if l else "")
             refs = " ".join([r.split(":", 1)[1] for r in x["netdevs"] + x["rdma_ports"]] + x["block_devices"])
             name = (x.get("gpu") or {}).get("name") or x.get("model") or ""
-            lines.append(f"{pad}{x['id']}  {x['kind']}" + (f"  {name}" if name else "") +
+            kind = x.get("label") or x["kind"]          # GPU0, nvme0 (이름이 없으면 종류)
+            lines.append(f"{pad}{x['id']}  {kind}" + (f"  {name}" if name else "") +
                          (f"  [{spec}]" if spec else "") + (f"  {refs}" if refs else ""))
         for c in sorted(kids.get(x["id"], []), key=lambda c: (c["id"].startswith("hb:"), tp.bdf_key(c["id"]))):
             item(c, depth + 1)

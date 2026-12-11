@@ -17,7 +17,7 @@ tools=False(`topo --no-tools`)면 외부 명령을 부르지 않는다. sysfs �
 import re
 import shlex
 
-from .topology import PCI_DEVICES, normalize_bdf
+from .topology import PCI_DEVICES, label_devices, normalize_bdf
 
 TIMEOUT = 5.0
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -28,6 +28,7 @@ def enrich(topo, env, tools=True):
     if tools:
         _names(topo, env, src)
         _gpus(topo, env, src)
+        label_devices(topo)       # nvidia-smi 번호가 생겼으면 GPU 이름을 그것으로
     else:
         for k in ("lspci", "nvidia_smi", "nvlink", "nvidia_smi_topo"):
             src[k] = "disabled"

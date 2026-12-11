@@ -79,6 +79,7 @@ def test_names_gpus_and_nvidia_smi_relations(tmp_path):
     assert devs["0000:17:00.0"]["name"] == "Mellanox Technologies MT28908 Family [ConnectX-6]"
     assert by_id(t["bridges"])["0000:02:00.0"]["name"] == "ASPEED Technology, Inc. AST1150 PCI-to-PCI Bridge"
     assert devs["0000:4b:00.0"]["gpu"] == {"index": 1, "name": "NVIDIA A100-PCIE-40GB", "nvlink_active": 0}
+    assert (devs["0000:4b:00.0"]["label"], devs["0000:4b:00.0"]["label_source"]) == ("GPU1", "nvidia-smi")
     pairs = {frozenset((p["a"], p["b"])): p for p in t["pairs"]}
     gg = pairs[frozenset(("0000:31:00.0", "0000:4b:00.0"))]
     assert gg["pcie"] == gg["nvidia_smi"] == "NODE"
@@ -101,6 +102,7 @@ def test_missing_nvidia_smi_is_a_status_not_a_failure(tmp_path):
     t = build(tmp_path, recorded({("nvidia-smi", "--query-gpu=index,pci.bus_id,name", "--format=csv,noheader"): missing}))
     assert t["sources"]["nvidia_smi"] == "missing" and t["sources"]["nvidia_smi_topo"] == "disabled"
     assert by_id(t["devices"])["0000:31:00.0"]["gpu"] is None
+    assert by_id(t["devices"])["0000:31:00.0"]["label_source"] == "bus_order"     # 이름은 BDF 순서로 남는다
     assert t["sources"]["lspci"] == "ok"
 
 

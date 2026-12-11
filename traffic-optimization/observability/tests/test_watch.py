@@ -27,7 +27,7 @@ def test_render_shows_devices_with_rates_and_no_files(host, tmp_path, monkeypatc
     assert len(shown) == 2 and [p.name for p in tmp_path.iterdir()] == ["host"]     # 가짜 호스트 말고는 파일이 없다
     text = shown[-1]
     assert text.startswith("n1  ") and "모드 always" in text
-    nvme = next(l for l in text.splitlines() if l.startswith("NVMe 98:00.0"))
+    nvme = next(l for l in text.splitlines() if l.startswith("nvme0 98:00.0"))
     assert "읽기   1.02" in nvme and "( 26%)" in nvme               # 1.024 GB/s / 3.94 GB/s
     assert any(l.startswith("노드 압박 (PSI)") for l in text.splitlines())
 

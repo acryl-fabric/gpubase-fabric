@@ -75,6 +75,16 @@ def test_same_combination_windows_are_merged(tmp_path):
     assert m and m[0]["windows"] == 2 and m[0]["first"]["resources"] == [GOUT]
 
 
+def test_merged_slowdown_skips_windows_without_progress(tmp_path):
+    """같은 조합의 첫 창이 진행 점 없는 조각(작업이 막 뜨고 끊긴 수백 ms)이어도 합친 저하를 낸다."""
+    blip = [(tick(5) + 100, "start", "INT/run"), (tick(5) + 300, "end", "INT/run")]
+    co = _corun(tmp_path, blocks=[("INT", 20, 55), ("EXT", 65, 100)], marks=blip)
+    doc = rank(predict(list(_alones(tmp_path))), co, "V")
+    m = [x for x in doc["merged"] if [j for j, _ in x["active"]] == ["INT"]][0]
+    assert m["windows"] == 2
+    assert m["reference_slowdown"] == pytest.approx(-0.4, abs=0.02)
+
+
 def test_victim_only_windows_are_unknown_mode_and_quiet(tmp_path):
     doc = rank(predict(list(_alones(tmp_path))), _corun(tmp_path), "V")
     quiet = [w for w in doc["windows"] if not w["active"]]

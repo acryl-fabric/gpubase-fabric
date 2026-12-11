@@ -571,8 +571,8 @@ def rank(pred, co_path, victim, cfg=None, frm=None, to=None):
         w0 = lst[0][0]
         meas = {res.id: Meas.merge([x[1][res.id] for x in lst]) for res in resources}
         rows, first, hints = decide(resources, meas, lst[0][2], lst[0][3], lst[0][4], lst[0][5], cfg, w0["mode"])
-        rates = [x[6] for x in lst if x[6] is not None]
-        sl = (sum(rates) / len(rates) / lst[0][7] - 1) if rates and lst[0][7] and lst[0][8] == lst[0][9] else None
+        ok = [x for x in lst if x[6] is not None and x[7] and x[8] == x[9]]   # 진행 점 없는 조각 창은 뺀다
+        sl = (sum(x[6] for x in ok) / len(ok) / ok[0][7] - 1) if ok else None
         merged.append({"victim_phase": vphase, "active": list(active), "mode": w0["mode"], "windows": len(lst),
                        "reference_slowdown": sl, "first": first, "hints": hints, "rows": rows,
                        "by_location": location_summary(rows), "unexplained": unexplained(first, sl),

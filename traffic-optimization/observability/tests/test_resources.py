@@ -62,8 +62,11 @@ def test_rows_locations_and_nic_split(tmp_path):
     assert by["n1/cpu:task_set"].pressure
     assert by[f"n1/gpu_link:{GPU}/out"].spec_GBps == 31.5
     assert by["n1/dram:socket:0"].spec_GBps is None and by["n1/dram:socket:0"].background
-    assert ("socket:1 메모리", "IMC 열 없음(지원 안 되는 CPU 이거나 권한)") in unobs
+    assert ("소켓1 메모리", "IMC 열 없음(지원 안 되는 CPU 이거나 권한)") in unobs
     assert by[f"n1/nvme:{NVME}/read"].context and by[f"n1/nvme:{NVME}/read"].neighbors == (f"n1/nvme:{NVME}/write",)
+    # 행 이름은 장치 이름(표시용), id 는 BDF 그대로
+    assert (by[f"n1/gpu_link:{GPU}/out"].name, by[f"n1/gpu_compute:{GPU}"].name, by["n1/dram:socket:0"].name) == \
+        ("GPU0 PCIe 링크 TX", "GPU0 연산 나눔", "소켓0 메모리")
 
 
 def test_spec_file_and_node_check(tmp_path):

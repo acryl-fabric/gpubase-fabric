@@ -20,6 +20,8 @@
 | CPU 집합 | 없음 | 작업 배치에서(분석 때) | 압박 단서: psi_cpu_some(노드 전체) |
 | GPU 연산 나눔 | gpu sm_active(있으면) | — | 압박 단서: processes(연산 프로세스 수) |
 
+행 이름은 사람이 보는 장치 이름(GPU0, nvme0, 소켓0)을 쓰고, 행 id·열·spec.json 키는 BDF·socket:N 그대로다.
+
 CPU 와 GPU 연산 행은 수요를 더할 수 없고(additive=False), 그 신호는 공유 근거가 아니라 압박 단서다(pressure=True).
 열이 없는 자원은 행을 만들지 않고 unobserved 에 이유를 남긴다. 사양이 없으면 행은 두고 spec 값만 None.
 
@@ -31,6 +33,7 @@ import json
 from typing import List, NamedTuple, Optional
 
 from .summary import line_GBps
+from .topology import device_names
 
 LOCATIONS = {"net": "네트워크 쪽", "pcie": "PCIe 쪽", "node": "노드 내부"}
 
@@ -89,6 +92,7 @@ def build(run, spec=None, cfg=None):
     topo, node = run.topo or {}, run.node
     links = {l["id"]: l for l in topo.get("links") or []}
     devices = topo.get("devices") or []
+    names = device_names(topo)            # GPU0, nvme0 (표시용, id 는 BDF)
     out: List[Resource] = []
     unobserved = []
 
@@ -109,12 +113,13 @@ def build(run, spec=None, cfg=None):
         if d.get("kind") != "gpu":
             continue
         bdf, cap = d["id"], link_cap(d)
+        gname = names.get(bdf) or f"GPU {bdf}"
         for direction, metric, label in (("out", "pcie_to_host", "TX"), ("in", "pcie_from_host", "RX")):
             cols = tuple(c for c in run.find(metric, target=bdf, channel="gpu") if c.get("unit") == "GBps")
             if not cols:
-                unobserved.append((f"GPU {bdf} PCIe 링크 {label}", f"열 {metric} 없음"))
+                unobserved.append((f"{gname} PCIe 링크 {label}", f"열 {metric} 없음"))
                 continue
-            out.append(Resource(rid("gpu_link", bdf, direction), "gpu_link", f"GPU {bdf} PCIe 링크 {label}", "pcie",
+            out.append(Resource(rid("gpu_link", bdf, direction), "gpu_link", f"{gname} PCIe 링크 {label}", "pcie",
                                 direction, cols, cols[0].get("scope") or "", cap,
                                 "topology link cap_GBps" if cap else None,
                                 "physical_upper_bound" if cap else None, None, (), (), True, False, False, (),
@@ -122,7 +127,7 @@ def build(run, spec=None, cfg=None):
         procs = run.find("processes", target=bdf, channel="gpu")
         sm = tuple(run.find("sm_active", target=bdf, channel="gpu"))
         if procs:
-            out.append(Resource(rid("gpu_compute", bdf), "gpu_compute", f"GPU {bdf} 연산 나눔", "node", "", sm,
+            out.append(Resource(rid("gpu_compute", bdf), "gpu_compute", f"{gname} 연산 나눔", "node", "", sm,
                                 "", None, None, None, None, (Signal("연산 프로세스 수", tuple(procs), "gt_base", 0.0),),
                                 (), False, False, True, (), ("5초 주기, MIG 구분 없음",), ()))
 
@@ -167,12 +172,13 @@ def build(run, spec=None, cfg=None):
     # 소켓 메모리
     for s in topo.get("sockets") or []:
         sid = s["id"]
+        sname = f"소켓{sid.split(':', 1)[1]}" if sid.startswith("socket:") else sid
         cols = tuple(c for m in ("dram_read", "dram_write") for c in run.find(m, target=sid, channel="memory"))
         if len(cols) < 2:
-            unobserved.append((f"{sid} 메모리", "IMC 열 없음(지원 안 되는 CPU 이거나 권한)"))
+            unobserved.append((f"{sname} 메모리", "IMC 열 없음(지원 안 되는 CPU 이거나 권한)"))
             continue
         sp = spec.get(f"{sid}/dram") or {}
-        out.append(Resource(rid("dram", sid), "dram", f"{sid} 메모리", "node", "", cols, cols[0].get("scope") or "",
+        out.append(Resource(rid("dram", sid), "dram", f"{sname} 메모리", "node", "", cols, cols[0].get("scope") or "",
                             sp.get("GBps"), "spec.json" if sp.get("GBps") else None, sp.get("kind"), None, (), (), True,
                             True, False, (), ("소켓 합. LLC 에서 끝난 장치 DMA(DDIO)는 안 보인다",), ()))
 
@@ -190,7 +196,7 @@ def build(run, spec=None, cfg=None):
             sigs = (Signal("지연 ms(큐 깊이/IOPS)", (qd[0], io[0]), "rel", nvme_rel, 0.0, "latency_ms"),) if qd and io else ()
             rated = (spec.get(f"nvme:{bdf}/{direction}") or {}).get("GBps")
             other = rid("nvme", bdf, "write" if direction == "read" else "read")
-            out.append(Resource(rid("nvme", bdf, direction), "nvme", f"NVMe {bdf} {label}", "node", direction, cols,
+            out.append(Resource(rid("nvme", bdf, direction), "nvme", f"{names.get(bdf) or 'NVMe ' + bdf} {label}", "node", direction, cols,
                                 cols[0].get("scope") or "", cap, "topology link cap_GBps" if cap else None,
                                 "physical_upper_bound" if cap else None, rated, sigs, (other,), True, False, False, (),
                                 ("반대 방향 부하도 컨트롤러 안에서 겨룰 수 있다",), temp))

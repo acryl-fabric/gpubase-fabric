@@ -17,12 +17,15 @@ def test_package_identity():
     assert observability.VERSION
 
 
-@pytest.mark.parametrize("module", ["pcie_pathmon", "lib_spine", "gpu_pcie", "gpu_pcie_dcgm",
-                                    "merge_timeseries", "mon_watch"])
-def test_help_shows_how_the_tool_is_run(module, monkeypatch, capsys):
-    """도구는 python -m observability.<모듈> 로 실행한다. --help 의 usage 도 그렇게 보여야 한다."""
-    monkeypatch.setattr("sys.argv", [f"{module}.py", "--help"])
+def test_one_command_runs_every_tool(capsys):
+    """도구는 python -m observability <명령> 하나로 실행한다(옛 모듈별 명령은 없다)."""
+    from observability.__main__ import main
     with pytest.raises(SystemExit) as e:
-        importlib.import_module(f"observability.{module}").main()
-    assert e.value.code == 0
-    assert capsys.readouterr().out.startswith(f"usage: python -m observability.{module} ")
+        main(["--help"])
+    out = capsys.readouterr().out
+    assert e.value.code == 0 and out.startswith("usage: python -m observability ")
+    for cmd in ("topo", "probe", "collect", "watch", "page", "summarize", "merge", "mark"):
+        assert f"    {cmd} " in out
+    for old in ("pcie_pathmon", "lib_spine", "gpu_pcie", "mon_watch", "merge_timeseries"):
+        with pytest.raises(ImportError):
+            importlib.import_module(f"observability.{old}")

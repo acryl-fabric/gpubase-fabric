@@ -1,0 +1,546 @@
+{
+ "schema": "gpubase-fabric.topology/v1alpha1",
+ "node": "example-partial",
+ "sources": {
+  "sysfs": "ok",
+  "lspci": "disabled",
+  "nvidia_smi": "disabled",
+  "nvlink": "disabled",
+  "nvidia_smi_topo": "disabled",
+  "irq_affinity": "unsupported"
+ },
+ "sockets": [
+  {
+   "id": "socket:0",
+   "numa": [
+    "numa:0"
+   ]
+  },
+  {
+   "id": "socket:1",
+   "numa": [
+    "numa:1"
+   ]
+  }
+ ],
+ "numa": [
+  {
+   "id": "numa:0",
+   "node": 0,
+   "cpus": "0-31,64-95",
+   "socket": "socket:0",
+   "mem_bytes": 68719476736
+  },
+  {
+   "id": "numa:1",
+   "node": 1,
+   "cpus": "32-63,96-127",
+   "socket": "socket:1",
+   "mem_bytes": 68719476736
+  }
+ ],
+ "host_bridges": [
+  {
+   "id": "hb:0000:00",
+   "domain": 0,
+   "bus": 0,
+   "parent": null,
+   "numa": "numa:0"
+  },
+  {
+   "id": "hb:0000:16",
+   "domain": 0,
+   "bus": 22,
+   "parent": null,
+   "numa": "numa:0"
+  },
+  {
+   "id": "hb:0000:30",
+   "domain": 0,
+   "bus": 48,
+   "parent": null,
+   "numa": "numa:0"
+  },
+  {
+   "id": "hb:0000:4a",
+   "domain": 0,
+   "bus": 74,
+   "parent": null,
+   "numa": "numa:0"
+  },
+  {
+   "id": "hb:0000:97",
+   "domain": 0,
+   "bus": 151,
+   "parent": null,
+   "numa": "numa:1"
+  }
+ ],
+ "bridges": [
+  {
+   "id": "0000:00:1c.3",
+   "role": "root_port",
+   "parent": "hb:0000:00",
+   "numa": "numa:0",
+   "max_speed_gts": 5.0,
+   "max_width": 1,
+   "link": null
+  },
+  {
+   "id": "0000:02:00.0",
+   "role": "pci_bridge",
+   "parent": "0000:00:1c.3",
+   "numa": "numa:0",
+   "max_speed_gts": 5.0,
+   "max_width": 1,
+   "link": "link:0000:02:00"
+  },
+  {
+   "id": "0000:16:02.0",
+   "role": "root_port",
+   "parent": "hb:0000:16",
+   "numa": "numa:0",
+   "max_speed_gts": 16.0,
+   "max_width": 16,
+   "link": null
+  },
+  {
+   "id": "0000:30:02.0",
+   "role": "root_port",
+   "parent": "hb:0000:30",
+   "numa": "numa:0",
+   "max_speed_gts": 16.0,
+   "max_width": 16,
+   "link": null
+  },
+  {
+   "id": "0000:4a:02.0",
+   "role": "root_port",
+   "parent": "hb:0000:4a",
+   "numa": "numa:0",
+   "max_speed_gts": 16.0,
+   "max_width": 16,
+   "link": null
+  },
+  {
+   "id": "0000:97:04.0",
+   "role": "root_port",
+   "parent": "hb:0000:97",
+   "numa": "numa:1",
+   "max_speed_gts": 16.0,
+   "max_width": 4,
+   "link": null
+  }
+ ],
+ "devices": [
+  {
+   "id": "0000:03:00.0",
+   "kind": "display",
+   "class": "0x030000",
+   "vendor": "0x1a03",
+   "device": "0x2000",
+   "numa": "numa:0",
+   "parent": "0000:02:00.0",
+   "driver": null,
+   "physfn": null,
+   "link": "link:0000:03:00",
+   "netdevs": [],
+   "rdma_ports": [],
+   "rdma": false,
+   "block_devices": [],
+   "irq": null
+  },
+  {
+   "id": "0000:17:00.0",
+   "kind": "nic",
+   "class": "0x020000",
+   "vendor": "0x15b3",
+   "device": "0x101b",
+   "numa": "numa:0",
+   "parent": "0000:16:02.0",
+   "driver": "mlx5_core",
+   "physfn": null,
+   "link": "link:0000:17:00",
+   "netdevs": [
+    "netdev:ens9f0np0"
+   ],
+   "rdma_ports": [
+    "rdma:mlx5_0/1"
+   ],
+   "rdma": true,
+   "block_devices": [],
+   "irq": null
+  },
+  {
+   "id": "0000:17:00.1",
+   "kind": "nic",
+   "class": "0x020000",
+   "vendor": "0x15b3",
+   "device": "0x101b",
+   "numa": "numa:0",
+   "parent": "0000:16:02.0",
+   "driver": "mlx5_core",
+   "physfn": null,
+   "link": "link:0000:17:00",
+   "netdevs": [
+    "netdev:ens9f1np1"
+   ],
+   "rdma_ports": [
+    "rdma:mlx5_1/1"
+   ],
+   "rdma": true,
+   "block_devices": [],
+   "irq": null
+  },
+  {
+   "id": "0000:31:00.0",
+   "kind": "gpu",
+   "class": "0x030200",
+   "vendor": "0x10de",
+   "device": "0x20f1",
+   "numa": "numa:0",
+   "parent": "0000:30:02.0",
+   "driver": "nvidia",
+   "physfn": null,
+   "link": "link:0000:31:00",
+   "netdevs": [],
+   "rdma_ports": [],
+   "rdma": false,
+   "block_devices": [],
+   "irq": null
+  },
+  {
+   "id": "0000:4b:00.0",
+   "kind": "gpu",
+   "class": "0x030200",
+   "vendor": "0x10de",
+   "device": "0x20f1",
+   "numa": "numa:0",
+   "parent": "0000:4a:02.0",
+   "driver": "nvidia",
+   "physfn": null,
+   "link": "link:0000:4b:00",
+   "netdevs": [],
+   "rdma_ports": [],
+   "rdma": false,
+   "block_devices": [],
+   "irq": null
+  },
+  {
+   "id": "0000:98:00.0",
+   "kind": "nvme",
+   "class": "0x010802",
+   "vendor": "0x144d",
+   "device": "0xa808",
+   "numa": "numa:1",
+   "parent": "0000:97:04.0",
+   "driver": "nvme",
+   "physfn": null,
+   "link": "link:0000:98:00",
+   "netdevs": [],
+   "rdma_ports": [],
+   "rdma": false,
+   "block_devices": [
+    "nvme0n1"
+   ],
+   "irq": null
+  }
+ ],
+ "links": [
+  {
+   "id": "link:0000:02:00",
+   "upstream": "0000:00:1c.3",
+   "functions": [
+    "0000:02:00.0"
+   ],
+   "gen": 2,
+   "speed_gts": 5.0,
+   "width": 1,
+   "cap_GBps": 0.5,
+   "ends": {
+    "upstream": {
+     "max_speed_gts": 5.0,
+     "max_width": 1
+    },
+    "device": {
+     "max_speed_gts": 5.0,
+     "max_width": 1
+    }
+   },
+   "current": {
+    "speed_gts": 5.0,
+    "width": 1
+   }
+  },
+  {
+   "id": "link:0000:03:00",
+   "upstream": "0000:02:00.0",
+   "functions": [
+    "0000:03:00.0"
+   ],
+   "gen": null,
+   "speed_gts": null,
+   "width": null,
+   "cap_GBps": null,
+   "ends": {
+    "upstream": {
+     "max_speed_gts": 5.0,
+     "max_width": 1
+    },
+    "device": {
+     "max_speed_gts": null,
+     "max_width": null
+    }
+   },
+   "current": {
+    "speed_gts": null,
+    "width": null
+   }
+  },
+  {
+   "id": "link:0000:17:00",
+   "upstream": "0000:16:02.0",
+   "functions": [
+    "0000:17:00.0",
+    "0000:17:00.1"
+   ],
+   "gen": 4,
+   "speed_gts": 16.0,
+   "width": 16,
+   "cap_GBps": 31.508,
+   "ends": {
+    "upstream": {
+     "max_speed_gts": 16.0,
+     "max_width": 16
+    },
+    "device": {
+     "max_speed_gts": 16.0,
+     "max_width": 16
+    }
+   },
+   "current": {
+    "speed_gts": 16.0,
+    "width": 16
+   }
+  },
+  {
+   "id": "link:0000:31:00",
+   "upstream": "0000:30:02.0",
+   "functions": [
+    "0000:31:00.0"
+   ],
+   "gen": 4,
+   "speed_gts": 16.0,
+   "width": 16,
+   "cap_GBps": 31.508,
+   "ends": {
+    "upstream": {
+     "max_speed_gts": 16.0,
+     "max_width": 16
+    },
+    "device": {
+     "max_speed_gts": 16.0,
+     "max_width": 16
+    }
+   },
+   "current": {
+    "speed_gts": 16.0,
+    "width": 16
+   }
+  },
+  {
+   "id": "link:0000:4b:00",
+   "upstream": "0000:4a:02.0",
+   "functions": [
+    "0000:4b:00.0"
+   ],
+   "gen": 4,
+   "speed_gts": 16.0,
+   "width": 16,
+   "cap_GBps": 31.508,
+   "ends": {
+    "upstream": {
+     "max_speed_gts": 16.0,
+     "max_width": 16
+    },
+    "device": {
+     "max_speed_gts": 16.0,
+     "max_width": 16
+    }
+   },
+   "current": {
+    "speed_gts": 16.0,
+    "width": 16
+   }
+  },
+  {
+   "id": "link:0000:98:00",
+   "upstream": "0000:97:04.0",
+   "functions": [
+    "0000:98:00.0"
+   ],
+   "gen": 3,
+   "speed_gts": 8.0,
+   "width": 4,
+   "cap_GBps": 3.938,
+   "ends": {
+    "upstream": {
+     "max_speed_gts": 16.0,
+     "max_width": 4
+    },
+    "device": {
+     "max_speed_gts": 8.0,
+     "max_width": 4
+    }
+   },
+   "current": {
+    "speed_gts": 8.0,
+    "width": 4
+   }
+  }
+ ],
+ "netdevs": [
+  {
+   "id": "netdev:ens9f0np0",
+   "function": "0000:17:00.0",
+   "speed_Mbps": null,
+   "line_GBps": null
+  },
+  {
+   "id": "netdev:ens9f1np1",
+   "function": "0000:17:00.1",
+   "speed_Mbps": null,
+   "line_GBps": null
+  }
+ ],
+ "rdma_ports": [
+  {
+   "id": "rdma:mlx5_0/1",
+   "device": "mlx5_0",
+   "port": 1,
+   "link_layer": "Ethernet",
+   "function": "0000:17:00.0",
+   "netdev": "netdev:ens9f0np0",
+   "netdev_source": "gid_attrs"
+  },
+  {
+   "id": "rdma:mlx5_1/1",
+   "device": "mlx5_1",
+   "port": 1,
+   "link_layer": "Ethernet",
+   "function": "0000:17:00.1",
+   "netdev": "netdev:ens9f1np1",
+   "netdev_source": "gid_attrs"
+  }
+ ],
+ "pairs": [
+  {
+   "a": "0000:17:00.0",
+   "b": "0000:31:00.0",
+   "kinds": [
+    "nic",
+    "gpu"
+   ],
+   "pcie": "NODE",
+   "same_numa": true,
+   "cross_socket": false,
+   "shared_links": []
+  },
+  {
+   "a": "0000:17:00.0",
+   "b": "0000:4b:00.0",
+   "kinds": [
+    "nic",
+    "gpu"
+   ],
+   "pcie": "NODE",
+   "same_numa": true,
+   "cross_socket": false,
+   "shared_links": []
+  },
+  {
+   "a": "0000:17:00.0",
+   "b": "0000:98:00.0",
+   "kinds": [
+    "nic",
+    "nvme"
+   ],
+   "pcie": "SYS",
+   "same_numa": false,
+   "cross_socket": true,
+   "shared_links": []
+  },
+  {
+   "a": "0000:17:00.1",
+   "b": "0000:31:00.0",
+   "kinds": [
+    "nic",
+    "gpu"
+   ],
+   "pcie": "NODE",
+   "same_numa": true,
+   "cross_socket": false,
+   "shared_links": []
+  },
+  {
+   "a": "0000:17:00.1",
+   "b": "0000:4b:00.0",
+   "kinds": [
+    "nic",
+    "gpu"
+   ],
+   "pcie": "NODE",
+   "same_numa": true,
+   "cross_socket": false,
+   "shared_links": []
+  },
+  {
+   "a": "0000:17:00.1",
+   "b": "0000:98:00.0",
+   "kinds": [
+    "nic",
+    "nvme"
+   ],
+   "pcie": "SYS",
+   "same_numa": false,
+   "cross_socket": true,
+   "shared_links": []
+  },
+  {
+   "a": "0000:31:00.0",
+   "b": "0000:4b:00.0",
+   "kinds": [
+    "gpu",
+    "gpu"
+   ],
+   "pcie": "NODE",
+   "same_numa": true,
+   "cross_socket": false,
+   "shared_links": []
+  },
+  {
+   "a": "0000:31:00.0",
+   "b": "0000:98:00.0",
+   "kinds": [
+    "gpu",
+    "nvme"
+   ],
+   "pcie": "SYS",
+   "same_numa": false,
+   "cross_socket": true,
+   "shared_links": []
+  },
+  {
+   "a": "0000:4b:00.0",
+   "b": "0000:98:00.0",
+   "kinds": [
+    "gpu",
+    "nvme"
+   ],
+   "pcie": "SYS",
+   "same_numa": false,
+   "cross_socket": true,
+   "shared_links": []
+  }
+ ]
+}

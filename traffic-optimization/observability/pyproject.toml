@@ -11,7 +11,6 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-prometheus = ["prometheus_client>=0.17"]
 test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]

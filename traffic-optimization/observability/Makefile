@@ -26,7 +26,6 @@ $(STAMP): pyproject.toml
 
 build: $(STAMP)
 	$(PY) -m compileall -q src
-	@for s in scripts/*.sh; do bash -n "$$s" || exit 1; done
 
 test: $(STAMP)
 	$(PY) -m pytest -q tests

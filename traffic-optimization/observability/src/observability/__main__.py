@@ -178,6 +178,34 @@ def parser():
     s.add_argument("--out", metavar="FILE", help="쓸 파일(기본 DIR/summary.json, '-' 이면 표준 출력)")
     s.set_defaults(func=_summarize)
 
+    pd = sub.add_parser("predict", help="경합 자원 목록(혼자 프로파일들)", description="작업마다 혼자 돌린 실행 폴더로 "
+                        "작업·단계별 자원 사용과, 둘 이상의 작업이 함께 쓰는 자원의 수요 합(단독 분위수의 합) / 사양을 낸다. "
+                        "같이 돌리기 전의 주의 목록이지 판정이 아니다")
+    pd.add_argument("runs", nargs="+", metavar="RUN", help="작업 하나씩 혼자 돌린 collect 실행 폴더(1개 이상)")
+    pd.add_argument("--name", metavar="A,B,...", help="실행 순서대로 작업 이름(표시가 없거나 이름을 바꿀 때)")
+    pd.add_argument("--spec", metavar="FILE", help="관리자가 준 사양(spec.json: 소켓 메모리, NVMe 정격 등)")
+    pd.add_argument("--idle", metavar="RUN", action="append", help="작업 없이 돌린 상시 실행(여러 번 줄 수 있다. 같은 노드에 "
+                    "여럿이면 실행마다 잰 잡음의 중앙값). '쓴다'의 기준(유휴 잡음)을 여기서 잰다. 없으면 각 실행의 작업 전 기준 구간에서")
+    pd.add_argument("--config", metavar="FILE", help="문턱 설정(JSON). 기본값을 덮는다")
+    pd.add_argument("--out", metavar="FILE", help="쓸 파일(기본 prediction.json, '-' 이면 표준 출력에 JSON 만)")
+    pd.set_defaults(func=_predict)
+
+    rk = sub.add_parser("rank", help="먼저 볼 자원(같이 돌린 상시 실행)", description="같이 돌린 상시 실행에서 피해 작업마다 "
+                        "먼저 볼 자원 묶음과 근거(사용·공유·노출도·압축·위치 신호)를 낸다. 원인을 판정하지 않는다")
+    rk.add_argument("prediction", metavar="PREDICTION", help="predict 가 쓴 prediction.json")
+    rk.add_argument("corun", metavar="CORUN", help="같이 돌린 상시 collect 실행 폴더(작업들이 PROF_MARK 로 구간을 남김)")
+    rk.add_argument("--victim", required=True, metavar="NAME", help="피해 작업 이름(prediction.json 의 작업)")
+    rk.add_argument("--from", dest="from_", metavar="T", help="표시 대신 이 구간(UTC ms 또는 ISO). 동시 작업은 모름으로 본다")
+    rk.add_argument("--to", metavar="T", help="구간 끝")
+    rk.add_argument("--control", metavar="RUN", help="대조 실행: 묶음의 자원 하나만 떼고 같은 작업들을 다시 돌린 상시 실행 폴더")
+    rk.add_argument("--control-changed", metavar="RES", help="대조에서 바꾼 자원(사람이 적는 이름이나 자원 id)")
+    rk.add_argument("--peer", metavar="RUN", help="두 노드일 때 상대 노드의 상시 실행 폴더(흐름 제어를 근거로 붙임)")
+    rk.add_argument("--peer-port", metavar="NETDEV", help="상대 노드의 포트(netdev 이름). 포트가 하나면 생략")
+    rk.add_argument("--peer-clock-ok", action="store_true", help="두 노드 시계가 맞다(PTP·NTP 확인)고 밝힌다")
+    rk.add_argument("--config", metavar="FILE", help="문턱 설정(JSON). prediction.json 의 설정을 덮는다")
+    rk.add_argument("--out", metavar="FILE", help="쓸 파일(기본 rank.json, '-' 이면 표준 출력에 JSON 만)")
+    rk.set_defaults(func=_rank)
+
     m = sub.add_parser("mark", help="구간 표시·진행량 남기기", description="작업 안에서 구간 표시나 진행량을 남긴다(환경 변수 "
                        "PROF_MARK 의 파일에 한 줄). PROF_MARK 가 없으면 아무것도 하지 않는다")
     m.add_argument("kind", choices=("start", "end", "mark", "progress"),
@@ -193,6 +221,16 @@ def parser():
 def _mark(args, env=None):
     from .marks import cmd_mark
     return cmd_mark(args)
+
+
+def _predict(args, env=None):
+    from .contention import cmd_predict
+    return cmd_predict(args)
+
+
+def _rank(args, env=None):
+    from .rank import cmd_rank
+    return cmd_rank(args)
 
 
 def _summarize(args, env=None):

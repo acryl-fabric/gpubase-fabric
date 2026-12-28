@@ -1,6 +1,6 @@
 # 출력 형식 (v1alpha1)
 
-`collect`·`summarize`·`topo`·`merge`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
+`collect`·`summarize`·`topo`·`merge`·`predict`·`rank`가 쓰는 파일의 형식이다. 이 컴포넌트의 출력 형식이고 `api/` 계약은 아니다(다른 컴포넌트와의 계약은 검증 뒤 `api/`에 등록한다). `v1alpha1`이라 바뀔 수 있고, 바뀌면 `schema` 문자열을 올린다.
 
 예제 실행 폴더 세 벌이 [tests/examples/](../tests/examples/)에 있다(합성 데이터): `normal`(정상), `partial`(한 대상이 도중에 사라짐), `idle`(아무 일도 없는 노드). 표준 `csv`·`json` 모듈만으로 읽힌다.
 
@@ -108,6 +108,60 @@
 ## `topology.json`
 
 `schema`, `node`, `sources`(무엇으로 만들었나), `sockets`, `numa`(CPU 목록, `smt` = 하이퍼스레드 짝 묶음 목록(sysfs `thread_siblings_list`, 하나라도 못 읽으면 `null`)), `host_bridges`, `bridges`(역할: 루트 포트, 스위치 상·하향 포트, PCI 브리지), `devices`(종류, 링크, NUMA, netdev·RDMA 포트·블록 장치, GPU 세부, `label`·`label_source` = 사람이 보는 이름과 출처: GPU는 `GPU<n>`(`nvidia-smi` 번호, 모든 GPU에 번호가 없으면 BDF 순서 `bus_order`), NVMe는 커널 컨트롤러 이름 `nvme<n>`(`kernel`), 그 밖의 장치와 VF는 `null`. 이름은 표시에만 쓰고 id·열·자원 키는 BDF 그대로다), `links`(양 끝 최대 속도·폭, `cap_GBps` = 방향당 용량, 현재 속도·폭), `netdevs`(협상 속도, `line_GBps`), `rdma_ports`(링크 계층, 그 포트의 netdev와 출처), `pairs`(장치 쌍 관계와 공유 링크).
+
+## `predict`의 출력 (`prediction.json`)
+
+`gpubase-fabric.contention-prediction/v1alpha1`. 작업마다 혼자 돌린 실행 폴더로 만든 작업·단계별 자원 사용과 경합 자원 목록이다. 같이 돌리기 전의 주의 목록이지 판정이 아니다. 유한하지 않은 수는 `null`로 쓴다(엄격한 JSON).
+
+| 키 | 뜻 |
+|---|---|
+| `schema`, `tool_version`, `created_ms` | 식별 |
+| `config` | 실제로 쓴 문턱(기본값 + `--config`) |
+| `spec` | `--spec` 파일 경로와 주석(다른 노드의 사양이라 쓰지 않음 등) |
+| `runs` | 입력 실행마다 `path`, `run_id`, `node`, `mode`, `interval_ms`, `skew_known`(표시 시각 보정 가능), `live`(수집 중), `bad_marks`, `jobs` |
+| `idle` | (`--idle`) 유휴 상시 실행마다 `path`, `node`, 잡음을 잰 자원 수, `noise`(자원마다 그 실행의 `median`·`noise`). 같은 노드의 실행이 여럿이면 판단에는 실행들의 중앙값을 쓴다 |
+| `resources` | 자원 행 id → `name`, `kind`(`gpu_link`, `nic_line`, `nic_pcie`, `dram`, `nvme`, `cpu`, `gpu_compute`), `location`(`net`·`pcie`·`node`), `direction`, `additive`(수요를 더하나), `pressure`(신호가 압박 단서일 뿐), `spec_GBps`·`spec_source`·`spec_kind`(물리 상한), `rated_GBps`(조건 붙은 정격), `scope`, `neighbors`(같은 경로), `borrow`(사용·공유를 빌려 오는 행), `notes`, `background`, `signals` |
+| `jobs` | 작업 이름 → 단계 목록. 단계마다 `phase`, `instance`(같은 이름의 몇 번째), `start_ms`·`end_ms`(행 시각), `window`(앞뒤를 뺀 분석 창), `open`, `truncated`, `duration_s`, `progress`(`name`, `rate_per_s`, `unit`, `points`, `notes`), `resources`, `cpu` |
+| `jobs[].resources[id]` | 1초 칸 값(배경 뺌)의 `p50`·`p95`·`max`·`mean`, `n_bins`·`bins`, `spread`(긴 창을 펼친 칸 포함), `background`·`background_known`, `signal_base`(위치 신호의 칸 중앙값), `columns`(분자 열). **"쓴다"의 기준**: `idle_median`·`noise_GBps`(유휴 칸의 중앙값과 p99 − 중앙값, 해상도 `noise_min_GBps` 아래로 안 내림), `noise_source`(`idle_run` = `--idle` 실행, `pre_window` = 작업 전 기준 구간에서 시작 직전 1초를 뺀 것, `none`), `use_threshold_GBps`(유휴 중앙값(배경을 뺀 자원은 0) + `noise_mult` × 잡음). `p95`가 이 문턱을 넘으면 쓴다. `active` = 문턱을 넘은 칸 비율 |
+| `jobs[].cpu` | 실제로 일한 CPU 집합(`sets`: `cpus`, `cores`), `cores_p50`, `set_size`, `notes`(배치 바뀜, 넓은 마스크, cgroup 제한 등). CPU 행의 `signal_base`에 `CPU 집합 사용률 %`(그 집합의 CPU 하나하나 사용률 평균, kernel `cpu_each`) |
+| `jobs[].memory` | 작업 프로세스 나무의 상주 메모리 최댓값 `rss_gib_max`(익명 + 공유)·`rss_anon_gib_max`·`rss_shmem_gib_max`(`task.placement`에서) |
+| `contention` | 둘 이상의 작업이 쓰는(위 기준) 더할 수 있는 자원마다 `jobs`(작업별 가장 큰 단계의 `p50`·`p95`), `background`, `sum_p50`·`sum_p95`(**단독 분위수의 합**, 동시 최악치), `ratio_p50`·`ratio_p95`(기준 대비), `basis`(`rated` 또는 `physical_upper_bound`), `grade`(`candidate`·`below_threshold`·`spec_unknown`) |
+| `not_additive` | 더할 수 없는 공유(CPU 집합 겹침 = 배치상 공유 가능성) |
+| `capacity` | NUMA 노드마다 그 노드 CPU에서 일한 작업들의 상주 메모리 최댓값 합(`rss_sum_gib`, 작업별 `jobs`)과 노드 메모리(`node_gib`, kernel `numamem`의 MemTotal), `ratio`, `grade`(`capacity` = 합 > `mem_capacity_share` × 노드: 그 노드에 묶이면 메모리 부족으로 종료될 수 있음, 묶지 않으면 다른 노드로 넘침 / `ok`) |
+| `unobserved` | 열이 없어 행을 만들지 못한 자원과 이유 |
+
+## `rank`의 출력 (`rank.json`)
+
+`gpubase-fabric.contention-rank/v1alpha1`. 같이 돌린 상시 실행에서 피해 작업이 먼저 볼 자원 묶음과 근거다. **원인 판정이 아니다.** 근본 원인 분석은 사람이 한다. 유한하지 않은 수는 `null`.
+
+| 키 | 뜻 |
+|---|---|
+| `victim`, `config` | 피해 작업, 실제로 쓴 문턱(`prediction.json`의 설정 위에 `--config`) |
+| `prediction` | 입력 `prediction.json`의 스키마·실행 id·설정 |
+| `corun` | 같이 돈 실행의 경로·id·노드, `skew_known`, `live` |
+| `notes`, `unobserved` | 맞출 수 없는 노드 등 주의, 열이 없는 자원 |
+| `windows` | 창 목록(아래) |
+| `merged` | 피해 단계와 활동 조합이 같은 창이 둘 이상이면 칸을 모은 결과(`windows` = 합친 창 수), 키는 창과 같다 |
+| `recovery` | (`--control`) 대조 실행 경로·id, 바꾼 자원(`changed`, 사람이 적음), 조합마다 `rate_alone`·`rate_corun`·`rate_control`(진행 단위/초), `throughput_recovery`(대조 − 같이, 늘 낸다), `recovery_share`(회복 / (혼자 − 같이), 혼자 기준이 같은 단위이고 분모가 혼자의 2% 이상일 때만), `latency_corun_ms`·`latency_control_ms`·`latency_recovery_ms`(같이 − 대조, 피해가 `mark <피해>/latency 값 --unit ms`를 남겼을 때만), `notes`(0~1 밖, 분모 작음, 같은 조합 없음) |
+| `peer` | (`--peer`) 상대 노드 실행·포트, `aligned`(`--peer-clock-ok`로 사용자가 밝혔을 때만 참), 주석. 창마다 `peer`에 상대가 우리를 멈춘 시간 %(상대의 tx), 우리가 상대를 멈춘 시간 %(상대의 rx), pause 프레임/초. 순위에는 쓰지 않는다 |
+
+창: 피해 구간을 아는 동시 작업(`prediction.json`에 혼자 프로파일이 있는 작업) 구간의 경계로 나눈 조각.
+
+| 키 | 뜻 |
+|---|---|
+| `victim_phase`, `victim_instance`, `start_ms`, `end_ms`, `window` | 피해 단계와 인스턴스, 조각 경계, 앞뒤를 뺀 분석 창 |
+| `active` | 함께 돈 아는 작업 `[작업, 단계]`. 비면 동시 작업을 모름 |
+| `mode` | `K`(아는 동시 작업 있음) / `U`(모름: 미설명 잔차로만) |
+| `open`, `truncated`, `notes` | 열린 구간, 보관 범위 밖으로 잘림, 창 짧음 등 |
+| `progress`, `reference_slowdown` | 피해 진행 속도와 혼자 같은 단계 대비 변화(참고값, 문턱 없음) |
+| `first` | 먼저 볼 묶음: `resources`(자원 id), `shape`(`단독`·`공동 우선`·`없음`) |
+| `hints` | 묶음이 비었을 때 참고 줄: 압박 단서(공유 근거 미확인), 붐빔 없는 최고 사용률 공유 자원. 그리고 묶음과 상관없이 `symptom: true`인 증상 줄: 피해 GPU의 SM 활동이 혼자 때의 `gpu_drop_ratio` 아래로 줄었는데 GPU 쪽 공유 근거가 없음(호스트 쪽 대기일 수 있음) |
+| `rows` | 자원 행(아래), 묶음 순서대로 |
+| `by_location` | 적격 행의 위치 묶음(네트워크 쪽 / PCIe 쪽 / 노드 내부)별 최고 노출도 |
+| `unexplained` | 마지막 줄 "관측 자원으로 설명 안 됨"과 주석 |
+| `jobs` | 작업별 표(피해 먼저, 그다음 `active` 순서). 작업마다 `job`, `phase`, `victim`, `profile`(혼자 프로파일 있음), `alone`(혼자 같은 단계: `rate_per_s`·`unit`, `cores_p50`, `cores_mean`(일한 CPU 집합 `cores` 합), `cpus`, `rss_gib_max`, `uses` = 쓰는 자원(유휴 잡음 문턱을 넘음)마다 `resource`·`name`·`unit`(`GBps` 또는 GPU 연산의 `sm_active`)·`p50`·`p95`·`spec_GBps`·`ratio_p50`, 사양 비율 큰 순), `corun`(이 창의 `rate_per_s`·`unit`과 혼자 대비 `change`, 합친 결과는 창 평균, 진행량이 없으면 `null`), `first_share`(먼저 볼 자원 id → `alone` = 혼자 양(GB/s, 바쁜 코어, SM 활동), `share` = 창에 있는 작업들의 혼자 양 합 대비 몫. CPU는 피해 CPU 집합과 겹치는 작업만 세고 나머지는 0, 더할 수 없는 자원은 `null`). 같이 돌 때 작업별로 쪼갠 값이 아니다 |
+
+행: `resource`, `name`, `kind`, `location`·`location_name`, `direction`, `tier`(`사용·공유`, `관측 부족`, `공유 근거 없음`, `사용 미상`, `피해가 거의 안 씀`), `eligible`, `exposure`(충족 칸 / 판독 칸, 노출 기반 기여도 지표, 저하량의 몫이 아님), `readable`(판독 칸 / 전체 칸), `signal_exposure`, `bins`, `met_s`(근거별 충족 초: `util`·`signal`·`squeeze`), `uses`, `victim`(피해 혼자 `p50`·`p95`·`active`), `shared`·`share_reason`, `residual_GBps`·`residual_scaled_GBps`(미설명 잔차 추정, 진행 보정 전·후)·`residual_threshold_GBps`(유휴 잡음의 `noise_mult` 배와 피해 자신의 흔들림 p95 − p50 가운데 큰 쪽, 잔차가 이를 넘으면 공유 근거)·`residual`·`residual_scaled`(사양 대비, 사양이 있을 때)·`scale`, `util`·`util_p95`, `compression`(관측 / 혼자 수요 합, 아는 동시 작업이 쓰는 자원에서만), `signals`(이름·규칙·문턱·혼자 기준·평균·최대), `association`(충족 칸 / 미충족 칸의 피해 진행 속도 비), `spec_GBps`·`spec_source`·`rated_GBps`, `scope`, `columns`, `notes`, `why`(묶음에 든 이유, 상한 아래 수요 미달, 앞단 영향 가능: 근거가 수요 미달뿐이고 사용률이 `downstream_util` 아래라 직접 근거가 있는 행이 묶음에 있을 때 뺀 행).
 
 ## `merge`의 출력
 

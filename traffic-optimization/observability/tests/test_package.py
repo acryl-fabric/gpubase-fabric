@@ -6,6 +6,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import importlib
+import re
 
 import pytest
 
@@ -25,7 +26,7 @@ def test_one_command_runs_every_tool(capsys):
     out = capsys.readouterr().out
     assert e.value.code == 0 and out.startswith("usage: python -m observability ")
     for cmd in ("topo", "probe", "collect", "watch", "page", "summarize", "merge", "mark"):
-        assert f"    {cmd} " in out
+        assert re.search(rf"^ +{cmd}( |$)", out, re.M)          # 긴 이름은 3.12 전 argparse 가 줄을 바꾼다
     for old in ("pcie_pathmon", "lib_spine", "gpu_pcie", "mon_watch", "merge_timeseries"):
         with pytest.raises(ImportError):
             importlib.import_module(f"observability.{old}")

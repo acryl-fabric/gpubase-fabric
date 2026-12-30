@@ -33,14 +33,22 @@ def _default(x):
     raise TypeError(f"JSON 으로 못 씀: {type(x).__name__}")
 
 
-def _write(out, text, inputs):
+def _umask():
+    m = os.umask(0)
+    os.umask(m)
+    return m
+
+
+def _write(out, text, inputs, cmd):
+    """같은 폴더의 임시 파일(.<명령>-*.tmp)에 쓰고 바꿔 끼운다. 권한은 새로 만든 파일처럼 umask 를 따른다."""
     real = os.path.realpath(out)
     if any(p and os.path.realpath(p) == real for p in inputs):
         raise InputError(f"출력 {out} 이 입력 파일과 같다")
     d = os.path.dirname(real) or "."
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".plan-", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{cmd}-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o666 & ~_umask())
             f.write(text)
         os.replace(tmp, real)
     except BaseException:
@@ -78,7 +86,7 @@ def cmd_plan(args):
         if args.out == "-":
             sys.stdout.write(text)
             return 0
-        _write(args.out, text, [args.topology, args.prediction, args.running, args.jobs, args.config])
+        _write(args.out, text, [args.topology, args.prediction, args.running, args.jobs, args.config], "plan")
     except InputError as e:
         print(f"plan: {e}", file=sys.stderr)
         return 2
@@ -101,7 +109,7 @@ def cmd_fairness(args):
         if args.out == "-":
             sys.stdout.write(text)
             return 0
-        _write(args.out, text, [args.apps])
+        _write(args.out, text, [args.apps], "fairness")
     except InputError as e:
         print(f"fairness: {e}", file=sys.stderr)
         return 2

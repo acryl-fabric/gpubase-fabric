@@ -251,6 +251,29 @@ def test_cli_writes_json_and_protects_inputs(tmp_path, capsys):
     assert main(["plan", "--topology", pp, "--prediction", pp]) == 2
 
 
+def test_output_file_follows_umask_and_temp_name_has_the_command(tmp_path, monkeypatch):
+    import os
+    import tempfile
+    from workload_placement import __main__ as cli
+    tp = write(tmp_path / "t.json", topology(smt=False))
+    pp = write(tmp_path / "p.json", prediction({"A": job(gpu={G0: (0.5, 1, 1)}, cores=2.0, cpus="0-1")}))
+    out = tmp_path / "plan.json"
+    old = os.umask(0o027)
+    try:
+        assert main(["plan", "--topology", tp, "--prediction", pp, "--out", str(out)]) == 0
+    finally:
+        os.umask(old)
+    assert out.stat().st_mode & 0o777 == 0o640
+    seen, real_mkstemp = [], tempfile.mkstemp
+
+    def mkstemp(**kw):
+        seen.append(kw["prefix"])
+        return real_mkstemp(**kw)
+    monkeypatch.setattr(cli.tempfile, "mkstemp", mkstemp)
+    cli._write(str(tmp_path / "f.json"), "{}\n", [], "fairness")
+    assert seen == [".fairness-"] and [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
 def test_config_validation(tmp_path):
     c = tmp_path / "c.json"
     c.write_text('{"mem_capacity_share": 0.8}')

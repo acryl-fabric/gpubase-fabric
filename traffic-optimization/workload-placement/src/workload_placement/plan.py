@@ -22,27 +22,46 @@ from .inputs import SCHEMAS, InputError, format_cpulist, node_from_topology, par
 from .score import context, ordered, resource_name, utilization, vector, violations
 
 JOB_KEYS = ("gpus",)   # jobs.json 에서 작업마다 쓸 수 있는 키
+STATE_POLICIES = ("bind", "preferred", "default")
 
 
 def fixed_from_state(node, state):
-    """state.json(dict) → [Fixed]. 상태는 적용이 확인된 배치다."""
+    """state.json(dict) → [Fixed]. 상태는 적용이 확인된 배치다. 형식이 틀리면 InputError."""
     if state.get("node") not in (None, node.name):
         raise InputError(f"상태 파일의 노드 {state.get('node')} 가 토폴로지 노드 {node.name} 와 다르다")
+    jobs = state.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        raise InputError("상태 파일: jobs 가 작업 이름 → 객체 형식이 아니다")
     out = []
-    for name, j in sorted((state.get("jobs") or {}).items()):
-        cpus = parse_cpulist(j.get("cpus") or "")
+    for name, j in sorted(jobs.items()):
+        if not isinstance(j, dict):
+            raise InputError(f"상태 파일: {name} 이 객체가 아니다")
+        cpu_text, refs, mem = j.get("cpus") or "", j.get("gpus") or [], j.get("mem") or {}
+        if not isinstance(cpu_text, str):
+            raise InputError(f"상태 파일: {name} 의 cpus 가 CPU 목록 문자열이 아니다")
+        if not isinstance(refs, list):
+            raise InputError(f"상태 파일: {name} 의 gpus 가 목록이 아니다")
+        if not isinstance(mem, dict):
+            raise InputError(f"상태 파일: {name} 의 mem 이 객체가 아니다")
+        cpus = parse_cpulist(cpu_text)
         if not cpus:
             raise InputError(f"상태 파일: {name} 의 cpus 가 없다")
         gpus = []
-        for ref in j.get("gpus") or ():
+        for ref in refs:
             b = node.gpu_ref(ref)               # BDF 또는 이름(GPU0)
             if b is None:
                 raise InputError(f"상태 파일: {name} 의 GPU {ref} 가 토폴로지에 없다")
             gpus.append(b)
         gpus = tuple(sorted(gpus))
-        mem = j.get("mem") or {}
         policy = mem.get("policy") or "default"
-        mem_numa = None if policy == "default" or mem.get("node") is None else f"numa:{int(mem['node'])}"
+        if policy not in STATE_POLICIES:
+            raise InputError(f"상태 파일: {name} 의 메모리 정책 {policy!r} 를 모른다({'·'.join(STATE_POLICIES)})")
+        mem_numa = None
+        if policy != "default" and mem.get("node") is not None:
+            try:
+                mem_numa = f"numa:{int(mem['node'])}"
+            except (TypeError, ValueError) as e:
+                raise InputError(f"상태 파일: {name} 의 메모리 노드 {mem['node']!r} 가 번호가 아니다") from e
         if mem_numa is not None and mem_numa not in node.numa:
             raise InputError(f"상태 파일: {name} 의 메모리 노드 {mem_numa} 가 토폴로지에 없다")
         cpu_numa = (node.numa_of_cpus(cpus) or [None])[0]

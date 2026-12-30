@@ -12,7 +12,7 @@
 | `taken_ms` | 배치를 확인한 시각(사람이 채움) |
 | `jobs` | 작업 → `gpus`(BDF 또는 토폴로지의 GPU 이름 `GPU0` 목록, 출력은 BDF), `cpus`(CPU 목록 문자열), `mem`(`node` = numactl 번호, `policy` = `bind`·`preferred`·`default`) |
 
-작업 이름은 `prediction.json`의 작업 이름과 같아야 한다(수요를 거기서 읽는다). `cpus`가 NUMA 노드 CPU의 일부면 독점으로 보고 새 작업의 노드 전체 마스크에서 뺀다. `policy`가 `default`면 메모리 위치를 모르는 것으로 보고 프로파일의 소켓을 그대로 쓴다.
+작업 이름은 `prediction.json`의 작업 이름과 같아야 한다(수요를 거기서 읽는다). `cpus`가 NUMA 노드 CPU의 일부면 독점으로 보고 새 작업의 노드 전체 마스크에서 뺀다. `policy`가 `default`면 메모리 위치를 모르는 것으로 보고 프로파일의 소켓을 그대로 쓴다. 값의 형식이 위와 다르거나 `policy`가 셋 밖이면 입력 오류다.
 
 ## `jobs.json` (입력: 작업별 값, 선택)
 

@@ -199,6 +199,26 @@ def test_running_state_is_fixed_and_narrow_masks_are_exclusive():
         plan(t, p, ["Z"], dict(state, node="other"), cfg=cfg())
 
 
+@pytest.mark.parametrize("jobs, msg", [
+    (["I"], "jobs"),
+    ({"I": "GPU1"}, "객체"),
+    ({"I": {"gpus": [G1], "cpus": 16}}, "cpus"),
+    ({"I": {"gpus": G1, "cpus": "0,16"}}, "gpus"),
+    ({"I": {"gpus": [G1], "cpus": "0,16", "mem": [0]}}, "mem"),
+    ({"I": {"gpus": [G1], "cpus": "0,16", "mem": {"node": "x", "policy": "bind"}}}, "메모리 노드"),
+    ({"I": {"gpus": [G1], "cpus": "0,16", "mem": {"node": 0, "policy": "interleave"}}}, "메모리 정책"),
+])
+def test_malformed_state_is_an_input_error(tmp_path, capsys, jobs, msg):
+    t = topology()
+    p = prediction({"I": job(gpu={G1: (0.4, 0, 0)}, cores=1.0, cpus="0,16"), "Z": job(gpu={G0: (0.3, 4, 4)}, **OFFLOAD)})
+    state = {"schema": "gpubase-fabric.placement-state/v1alpha1", "node": "n1", "jobs": jobs}
+    with pytest.raises(InputError, match=msg):
+        plan(t, p, ["Z"], state, cfg=cfg())
+    tp, pp, sp = (write(tmp_path / f, d) for f, d in (("t.json", t), ("p.json", p), ("s.json", state)))
+    assert main(["plan", "--topology", tp, "--prediction", pp, "--running", sp, "--job", "Z", "--out", "-"]) == 2
+    assert msg in capsys.readouterr().err
+
+
 def test_greedy_when_too_many_candidates_and_determinism():
     p = prediction({"A": job(gpu={G0: (0.3, 4, 4)}, **OFFLOAD), "B": job(gpu={G1: (0.3, 4, 4)}, **OFFLOAD)})
     full = plan(topology(), p, cfg=cfg())
